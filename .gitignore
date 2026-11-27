@@ -1,3 +1,4 @@
+﻿# Terraform
 .terraform/
 *.tfstate
 *.tfstate.*
@@ -6,6 +7,38 @@
 *.tfvars.json
 crash.log
 crash.*.log
-
 tfplan
 *.plan
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# MQTT credentials
+passwordfile
+
+# TLS certificates and private keys
+*.key
+*.pem
+*.crt
+*.cer
+*.p12
+*.pfx
+*.jks
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local staging and temporary files
+incoming/
+*.log
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/

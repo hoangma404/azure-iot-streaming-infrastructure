@@ -1,0 +1,5 @@
+user iot-device
+topic write iot/sensors/data
+
+user mqtt-bridge
+topic read iot/sensors/data

@@ -1,0 +1,16 @@
+
+services:
+  dashboard:
+    image: iot-dashboard:1.0
+    container_name: iot-dashboard
+    restart: unless-stopped
+
+    ports:
+      - "2006:8501"
+
+    environment:
+      AZURE_STORAGE_ACCOUNT_URL: https://stiotstreaming2026.blob.core.windows.net
+      PROCESSED_CONTAINER: iot-processed
+
+    # Use the VM's managed identity through Azure Instance Metadata Service.
+    # No storage connection string or client secret is required.

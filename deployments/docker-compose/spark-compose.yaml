@@ -1,0 +1,25 @@
+services:
+  spark-processor:
+    image: iot-spark-processor:1.0
+    container_name: spark-processor
+    restart: unless-stopped
+
+    network_mode: host
+
+    mem_limit: 12g
+    cpus: 3.5
+
+    environment:
+      AZURE_STORAGE_ACCOUNT_URL: https://stiotstreaming2026.blob.core.windows.net
+
+      RAW_CONTAINER: iot-raw
+      PROCESSED_CONTAINER: iot-processed
+      ANOMALY_CONTAINER: iot-anomalies
+
+      PROCESS_INTERVAL: "15"
+      ACTIVE_WINDOW_MINUTES: "5"
+      EXPECTED_SENSOR_COUNT: "100"
+      TEMPERATURE_ALERT_THRESHOLD: "40"
+      VIBRATION_ALERT_THRESHOLD: "1.0"
+
+      PYSPARK_PYTHON: python3
