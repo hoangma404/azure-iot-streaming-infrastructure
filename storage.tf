@@ -13,7 +13,7 @@ resource "azurerm_storage_account" "main" {
   min_tls_version                 = "TLS1_2"
   allow_nested_items_to_be_public = false
 
-  shared_access_key_enabled        = true
+  shared_access_key_enabled        = false
   cross_tenant_replication_enabled = false
   default_to_oauth_authentication  = false
 
@@ -22,18 +22,18 @@ resource "azurerm_storage_account" "main" {
 
 resource "azurerm_storage_container" "iot_raw" {
   name                  = "iot-raw"
-  storage_account_name  = azurerm_storage_account.main.name
+  storage_account_id    = azurerm_storage_account.main.id
   container_access_type = "private"
 }
 
 resource "azurerm_storage_container" "iot_processed" {
   name                  = "iot-processed"
-  storage_account_name  = azurerm_storage_account.main.name
+  storage_account_id    = azurerm_storage_account.main.id
   container_access_type = "private"
 }
 
 resource "azurerm_storage_container" "iot_anomalies" {
   name                  = "iot-anomalies"
-  storage_account_name  = azurerm_storage_account.main.name
+  storage_account_id    = azurerm_storage_account.main.id
   container_access_type = "private"
 }
