@@ -17,7 +17,21 @@ resource "azurerm_storage_account" "main" {
   cross_tenant_replication_enabled = false
   default_to_oauth_authentication  = false
 
+  blob_properties {
+    versioning_enabled = true
+
+    delete_retention_policy {
+      days                     = 7
+      permanent_delete_enabled = false
+    }
+
+    container_delete_retention_policy {
+      days = 7
+    }
+  }
+
   tags = {}
+
 }
 
 resource "azurerm_storage_container" "iot_raw" {
