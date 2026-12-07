@@ -42,3 +42,14 @@ incoming/
 .DS_Store
 Thumbs.db
 .vscode/
+
+
+# Local Python virtual environments
+.venv-*/
+
+# Terraform generated artifacts
+tfplan-*
+provider-schema.json
+
+# Local README backups
+README.backup-*.md

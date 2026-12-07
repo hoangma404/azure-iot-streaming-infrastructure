@@ -1,0 +1,108 @@
+
+name: IoT Streaming CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    name: Terraform Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.1
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init
+        run: terraform init -backend=false -input=false
+
+      - name: Terraform Validate
+        run: terraform validate -no-color
+
+
+  python:
+    name: Python Checks
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - dashboard
+          - generator
+          - iot-hub-bridge
+          - mqtt-bridge
+          - spark-processor
+          - storage-consumer
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check Integration Test Syntax
+        run: |
+          python -m py_compile test_iothub_device_twin.py
+          python -m py_compile test_iothub_telemetry.py
+          python -m py_compile test_mqtt_tls.py
+
+      - name: Check Python Syntax
+        run: python -m compileall -q services/${{ matrix.service }}
+
+      - name: Install Service Dependencies
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          python -m pip install --upgrade pip
+          python -m pip install -r services/${{ matrix.service }}/requirements.txt
+
+
+  docker:
+    name: Docker Build
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - dashboard
+          - generator
+          - iot-hub-bridge
+          - mqtt-bridge
+          - spark-processor
+          - storage-consumer
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker Image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./services/${{ matrix.service }}
+          push: false
+          tags: ${{ matrix.service == 'iot-hub-bridge' && 'iot-hub-bridge:ci' || format('iot-{0}:ci', matrix.service) }}
