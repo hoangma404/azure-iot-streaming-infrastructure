@@ -1,6 +1,7 @@
 import json
 import os
 import random
+import ssl
 import time
 from datetime import datetime, timezone
 
@@ -11,6 +12,8 @@ PORT = int(os.getenv("MQTT_PORT", "1883"))
 TOPIC = os.getenv("MQTT_TOPIC", "iot/sensors/data")
 MQTT_USERNAME = os.getenv("MQTT_USERNAME")
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD")
+MQTT_USE_TLS = os.getenv("MQTT_USE_TLS", "false").lower() == "true"
+MQTT_CA_CERT = os.getenv("MQTT_CA_CERT")
 INTERVAL = float(os.getenv("SEND_INTERVAL", "2"))
 SENSOR_COUNT = max(1, int(os.getenv("SENSOR_COUNT", "100")))
 DEVICES = [f"sensor_{i:03d}" for i in range(1, SENSOR_COUNT + 1)]
@@ -24,6 +27,17 @@ if MQTT_USERNAME and MQTT_PASSWORD:
     client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
 elif MQTT_USERNAME or MQTT_PASSWORD:
     raise RuntimeError("MQTT_USERNAME and MQTT_PASSWORD must both be configured")
+
+if MQTT_USE_TLS:
+    if not MQTT_CA_CERT:
+        raise RuntimeError("MQTT_CA_CERT must be configured when TLS is enabled")
+
+    client.tls_set(
+        ca_certs=MQTT_CA_CERT,
+        cert_reqs=ssl.CERT_REQUIRED,
+        tls_version=ssl.PROTOCOL_TLS_CLIENT,
+    )
+
 
 while True:
     try:

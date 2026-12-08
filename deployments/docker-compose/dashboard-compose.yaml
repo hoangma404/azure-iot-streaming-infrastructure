@@ -1,16 +1,36 @@
-
 services:
   dashboard:
-    image: iot-dashboard:1.0
+    image: iot-dashboard:production
     container_name: iot-dashboard
     restart: unless-stopped
+    network_mode: host
 
-    ports:
-      - "2006:8501"
+    mem_limit: ${DASHBOARD_MEM_LIMIT:-1g}
+    cpus: ${DASHBOARD_CPUS:-1.0}
+
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${DASHBOARD_PORT:-2006}/_stcore/health', timeout=5)",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
 
     environment:
-      AZURE_STORAGE_ACCOUNT_URL: https://stiotstreaming2026.blob.core.windows.net
-      PROCESSED_CONTAINER: iot-processed
+      AZURE_STORAGE_ACCOUNT_URL: ${AZURE_STORAGE_ACCOUNT_URL:-https://stiotstreaming2026.blob.core.windows.net}
+      PROCESSED_CONTAINER: ${PROCESSED_CONTAINER:-iot-processed}
 
-    # Use the VM's managed identity through Azure Instance Metadata Service.
-    # No storage connection string or client secret is required.
+    command:
+      - streamlit
+      - run
+      - dashboard.py
+      - --server.address=0.0.0.0
+      - --server.port=${DASHBOARD_PORT:-2006}
+
+    # Uses the VM system-assigned managed identity.
+    # No storage account key or client secret is stored here.

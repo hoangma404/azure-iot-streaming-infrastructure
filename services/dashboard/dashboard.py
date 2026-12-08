@@ -1,5 +1,7 @@
 import json
+import logging
 import os
+import re
 
 import pandas as pd
 import plotly.express as px
@@ -7,9 +9,32 @@ import streamlit as st
 from common import blob_service_client
 from streamlit_autorefresh import st_autorefresh
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    stream=__import__("sys").stdout,
+    force=True,
+)
+
+logger = logging.getLogger(__name__)
+
 st.set_page_config(page_title="IoT Streaming & Data Lake", page_icon="📡", layout="wide")
 st.title("🌡️ HỆ THỐNG GIÁM SÁT DỮ LIỆU IOT")
 st_autorefresh(interval=5000, key="dashboard_refresh")
+
+
+def safe_exception_message(exc):
+    message = str(exc)
+    for name in ("AZURE_STORAGE_ACCOUNT_URL", "AZURE_STORAGE_CONNECTION_STRING"):
+        secret = os.getenv(name, "")
+        if secret:
+            message = message.replace(secret, "[REDACTED]")
+    message = re.sub(r"https?://[^\s\"']+", "[REDACTED_URL]", message)
+    return re.sub(
+        r"(?i)(accountkey|sharedaccesssignature|sig|token|password)=([^&;\s]+)",
+        r"\1=[REDACTED]",
+        message,
+    )
 
 
 @st.cache_resource
@@ -19,12 +44,42 @@ def get_blob_service():
 
 def read_summary():
     try:
+        account_url = os.getenv("AZURE_STORAGE_ACCOUNT_URL", "").strip()
+        logger.debug(
+            "[dashboard-diagnostic] before get_blob_service "
+            "account_url_present=%s account_url_length=%d source=%s",
+            bool(account_url),
+            len(account_url),
+            blob_service_client.__code__.co_filename,
+        )
         service = get_blob_service()
         container_name = os.getenv("PROCESSED_CONTAINER", "iot-processed")
         blob = service.get_blob_client(container=container_name, blob="latest/summary.json")
-        return json.loads(blob.download_blob().readall().decode("utf-8"))
+        summary = json.loads(blob.download_blob().readall().decode("utf-8"))
+
+        logger.info(
+            "[dashboard-diagnostic] blob_read_success "
+            "container=%s blob=%s generated_at=%s device_count=%d "
+            "total_valid_records=%s metrics_count=%d",
+            container_name,
+            "latest/summary.json",
+            summary.get("generated_at"),
+            len(summary.get("devices", [])),
+            summary.get("total_valid_records"),
+            len(summary.get("metrics") or {}),
+        )
+
+        return summary
     except Exception as exc:
-        st.warning(f"Chưa đọc được dữ liệu từ Azure Blob Storage: {exc}")
+        logger.warning(
+            "[dashboard-diagnostic] exception_type=%s exception_message=%s",
+            type(exc).__name__,
+            safe_exception_message(exc),
+        )
+        st.warning(
+            "Chưa đọc được dữ liệu từ Azure Blob Storage: "
+            f"{safe_exception_message(exc)}"
+        )
         return None
 
 
@@ -107,7 +162,10 @@ st.divider()
 st.subheader("📋 Giám sát nghiệp vụ IoT")
 a, b, c, d = st.columns(4)
 a.metric("Tổng bản ghi hợp lệ", f"{data.get('total_valid_records', 0):,}")
-b.metric("Số thiết bị cảm biến", len(devices))
+b.metric(
+    "Số thiết bị cảm biến đang hoạt động",
+    metric_value(metrics, "active_devices", lambda x: f"{x:,}"),
+)
 c.metric(
     "Số tệp dữ liệu thô",
     f"{metrics.get('raw_objects_read', data.get('raw_objects_read', 0)):,}",

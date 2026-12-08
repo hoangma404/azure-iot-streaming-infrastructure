@@ -46,7 +46,6 @@ jobs:
         service:
           - dashboard
           - generator
-          - iot-hub-bridge
           - mqtt-bridge
           - spark-processor
           - storage-consumer
@@ -60,11 +59,8 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Check Integration Test Syntax
-        run: |
-          python -m py_compile test_iothub_device_twin.py
-          python -m py_compile test_iothub_telemetry.py
-          python -m py_compile test_mqtt_tls.py
+      - name: Check MQTT TLS Test Syntax
+        run: python -m py_compile test_mqtt_tls.py
 
       - name: Check Python Syntax
         run: python -m compileall -q services/${{ matrix.service }}
@@ -92,8 +88,6 @@ jobs:
             image: iot-dashboard
           - service: generator
             image: iot-generator
-          - service: iot-hub-bridge
-            image: iot-hub-bridge
           - service: mqtt-bridge
             image: iot-mqtt-bridge
           - service: spark-processor

@@ -53,3 +53,7 @@ provider-schema.json
 
 # Local README backups
 README.backup-*.md
+README.backup.md
+
+# Local Docker image archives
+*.tar

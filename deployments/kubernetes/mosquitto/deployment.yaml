@@ -1,0 +1,80 @@
+﻿apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mosquitto
+  namespace: iot-streaming
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: mosquitto
+  template:
+    metadata:
+      labels:
+        app: mosquitto
+    spec:
+      securityContext:
+        fsGroup: 1883
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: prepare-runtime-config
+          image: docker.io/library/eclipse-mosquitto:2
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              cp /config-source/mosquitto.conf /runtime-config/mosquitto.conf
+              cp /config-source/aclfile /runtime-config/aclfile
+              cp /secret-source/passwordfile /runtime-config/passwordfile
+              chown -R 1883:1883 /runtime-config
+              chmod 0750 /runtime-config
+              chmod 0640 /runtime-config/mosquitto.conf
+              chmod 0640 /runtime-config/aclfile
+              chmod 0600 /runtime-config/passwordfile
+          volumeMounts:
+            - name: mosquitto-config-source
+              mountPath: /config-source
+              readOnly: true
+            - name: mosquitto-secret-source
+              mountPath: /secret-source
+              readOnly: true
+            - name: mosquitto-runtime-config
+              mountPath: /runtime-config
+      containers:
+        - name: mosquitto
+          image: docker.io/library/eclipse-mosquitto:2
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 1883
+            runAsGroup: 1883
+          ports:
+            - name: mqtt
+              containerPort: 1883
+            - name: mqtt-tls
+              containerPort: 8883
+          volumeMounts:
+            - name: mosquitto-runtime-config
+              mountPath: /mosquitto/config
+              readOnly: true
+            - name: mosquitto-secret-source
+              mountPath: /mosquitto/certs
+              readOnly: true
+            - name: mosquitto-data
+              mountPath: /mosquitto/data
+      volumes:
+        - name: mosquitto-config-source
+          configMap:
+            name: mosquitto-config
+        - name: mosquitto-secret-source
+          secret:
+            secretName: mosquitto-runtime
+            defaultMode: 0440
+        - name: mosquitto-runtime-config
+          emptyDir: {}
+        - name: mosquitto-data
+          persistentVolumeClaim:
+            claimName: mosquitto-data
+

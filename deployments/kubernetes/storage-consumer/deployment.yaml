@@ -1,0 +1,45 @@
+﻿apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storage-consumer
+  namespace: iot-streaming
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: storage-consumer
+  template:
+    metadata:
+      labels:
+        app: storage-consumer
+    spec:
+      imagePullSecrets:
+        - name: ghcr-credentials
+      containers:
+        - name: storage-consumer
+          image: ghcr.io/hoangma404/iot-storage-consumer:latest
+          imagePullPolicy: Always
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          env:
+            - name: KAFKA_BOOTSTRAP
+              value: "kafka:9092"
+            - name: KAFKA_TOPIC
+              value: "iot-sensor-data"
+            - name: KAFKA_GROUP
+              value: "azure-storage-group"
+            - name: RAW_CONTAINER
+              value: "iot-raw"
+            - name: RAW_BATCH_SIZE
+              value: "250"
+            - name: RAW_FLUSH_INTERVAL
+              value: "5"
+            - name: AZURE_STORAGE_ACCOUNT_URL
+              value: "https://stiotstreaming2026.blob.core.windows.net"

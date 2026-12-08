@@ -1,0 +1,290 @@
+name: IoT Streaming Manual CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Kubernetes environment to deploy
+        required: true
+        type: choice
+        options:
+          - main
+          - spark
+      image_tag:
+        description: GHCR image tag (prefer sha-<40-character commit SHA>)
+        required: true
+        type: string
+
+permissions:
+  packages: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    name: Deploy ${{ inputs.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: manual-cd-${{ inputs.target }}
+      cancel-in-progress: false
+    steps:
+      - name: Validate inputs, verify images, and deploy over SSH
+        shell: bash
+        env:
+          DEPLOY_TARGET: ${{ inputs.target }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          MAIN_VM_HOST: ${{ secrets.MAIN_VM_HOST }}
+          SPARK_VM_HOST: ${{ secrets.SPARK_VM_HOST }}
+          DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          case "$DEPLOY_TARGET" in
+            main)
+              VM_HOST="$MAIN_VM_HOST"
+              IMAGES=(
+                "ghcr.io/hoangma404/iot-mqtt-bridge:$IMAGE_TAG"
+                "ghcr.io/hoangma404/iot-storage-consumer:$IMAGE_TAG"
+                "ghcr.io/hoangma404/iot-dashboard:$IMAGE_TAG"
+              )
+              ;;
+            spark)
+              VM_HOST="$SPARK_VM_HOST"
+              IMAGES=(
+                "ghcr.io/hoangma404/iot-spark-processor:$IMAGE_TAG"
+              )
+              ;;
+            *)
+              fail "Unsupported deployment target."
+              ;;
+          esac
+
+          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            fail "Image tag is invalid."
+          fi
+          if [[ ! "$IMAGE_TAG" =~ ^sha-[[:xdigit:]]{40}$ ]]; then
+            echo "::warning::A sha-<40-character commit SHA> tag is recommended for reproducible deployments."
+          fi
+
+          [[ -n "$VM_HOST" ]] || fail "The selected target host secret is missing."
+          [[ -n "$DEPLOY_SSH_USER" ]] || fail "Secret DEPLOY_SSH_USER is missing."
+          [[ -n "$DEPLOY_SSH_PRIVATE_KEY" ]] || fail "Secret DEPLOY_SSH_PRIVATE_KEY is missing."
+          [[ -n "$SSH_KNOWN_HOSTS" ]] || fail "Secret SSH_KNOWN_HOSTS is missing."
+          [[ -n "$GHCR_TOKEN" ]] || fail "The workflow token is unavailable."
+          [[ "$VM_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || fail "The selected target host is invalid."
+          [[ "$DEPLOY_SSH_USER" =~ ^[A-Za-z0-9._-]+$ ]] || fail "DEPLOY_SSH_USER is invalid."
+
+          KNOWN_HOSTS_FILE="$(mktemp)"
+          SSH_AGENT_PID=""
+          cleanup() {
+            docker logout ghcr.io >/dev/null 2>&1 || true
+            if [[ -n "$SSH_AGENT_PID" ]]; then
+              ssh-agent -k >/dev/null 2>&1 || true
+            fi
+            rm -f "$KNOWN_HOSTS_FILE"
+          }
+          trap cleanup EXIT
+
+          if ! printf '%s' "$GHCR_TOKEN" |
+            docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null 2>&1; then
+            fail "GHCR authentication failed; verify that this repository can read the packages."
+          fi
+
+          for image in "${IMAGES[@]}"; do
+            if ! docker manifest inspect "$image" >/dev/null 2>&1; then
+              fail "The selected GHCR image tag is unavailable or cannot be read."
+            fi
+          done
+
+          chmod 600 "$KNOWN_HOSTS_FILE"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$KNOWN_HOSTS_FILE"
+          if ! ssh-keygen -F "$VM_HOST" -f "$KNOWN_HOSTS_FILE" >/dev/null 2>&1; then
+            fail "SSH_KNOWN_HOSTS has no pinned host key for the selected target."
+          fi
+
+          if ! eval "$(ssh-agent -s)" >/dev/null 2>&1; then
+            fail "Could not start the SSH agent."
+          fi
+          if ! printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" | ssh-add - >/dev/null 2>&1; then
+            fail "Could not load DEPLOY_SSH_PRIVATE_KEY into the SSH agent."
+          fi
+
+          SSH_OPTIONS=(
+            -o BatchMode=yes
+            -o ConnectTimeout=10
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$KNOWN_HOSTS_FILE"
+          )
+          SSH_DESTINATION="$DEPLOY_SSH_USER@$VM_HOST"
+
+          if ! ssh "${SSH_OPTIONS[@]}" "$SSH_DESTINATION" true >/dev/null; then
+            fail "SSH connectivity check failed for the selected target."
+          fi
+
+          ssh "${SSH_OPTIONS[@]}" "$SSH_DESTINATION" bash -s -- "$DEPLOY_TARGET" "$IMAGE_TAG" <<'REMOTE_SCRIPT'
+          set -euo pipefail
+
+          target="$1"
+          tag="$2"
+          namespace="iot-streaming"
+
+          case "$target" in
+            main)
+              deployments=(mqtt-bridge storage-consumer dashboard)
+              containers=(mqtt-bridge storage-consumer dashboard)
+              repositories=(
+                ghcr.io/hoangma404/iot-mqtt-bridge
+                ghcr.io/hoangma404/iot-storage-consumer
+                ghcr.io/hoangma404/iot-dashboard
+              )
+              ;;
+            spark)
+              deployments=(spark-processor)
+              containers=(spark-processor)
+              repositories=(ghcr.io/hoangma404/iot-spark-processor)
+              ;;
+            *)
+              echo "Unsupported deployment target." >&2
+              exit 2
+              ;;
+          esac
+
+          k3s_kubectl() {
+            sudo -n k3s kubectl "$@"
+          }
+
+          k3s_kubectl get namespace "$namespace" -o name >/dev/null
+          k3s_kubectl -n "$namespace" get secret ghcr-credentials -o name >/dev/null
+
+          previous_images=()
+          desired_images=()
+          for index in "${!deployments[@]}"; do
+            deployment="${deployments[$index]}"
+            container="${containers[$index]}"
+            desired_images[$index]="${repositories[$index]}:$tag"
+
+            k3s_kubectl -n "$namespace" get deployment "$deployment" -o name >/dev/null
+            current_container="$(
+              k3s_kubectl -n "$namespace" get deployment "$deployment" \
+                -o jsonpath='{.spec.template.spec.containers[0].name}'
+            )"
+            current_image="$(
+              k3s_kubectl -n "$namespace" get deployment "$deployment" \
+                -o jsonpath='{.spec.template.spec.containers[0].image}'
+            )"
+            if [[ "$current_container" != "$container" || -z "$current_image" ]]; then
+              echo "Deployment $deployment does not have the expected container/image." >&2
+              exit 1
+            fi
+            if [[ ! "$current_image" =~ ^[[:alnum:]][[:alnum:]._:/@-]*$ ]]; then
+              echo "Deployment $deployment has an invalid current image reference." >&2
+              exit 1
+            fi
+            previous_images[$index]="$current_image"
+            echo "Saved current image for deployment $deployment for rollback."
+          done
+
+          patch_deployment() {
+            deployment="$1"
+            container="$2"
+            image="$3"
+            printf -v patch \
+              '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"ghcr-credentials"}],"containers":[{"name":"%s","image":"%s","imagePullPolicy":"Always"}]}}}}' \
+              "$container" "$image"
+            k3s_kubectl -n "$namespace" patch "deployment/$deployment" \
+              --type=strategic --patch "$patch" >/dev/null
+          }
+
+          verify_deployment_template() {
+            deployment="$1"
+            container="$2"
+            expected_image="$3"
+            actual_container="$(
+              k3s_kubectl -n "$namespace" get deployment "$deployment" \
+                -o jsonpath='{.spec.template.spec.containers[0].name}'
+            )"
+            actual_image="$(
+              k3s_kubectl -n "$namespace" get deployment "$deployment" \
+                -o jsonpath='{.spec.template.spec.containers[0].image}'
+            )"
+            actual_pull_policy="$(
+              k3s_kubectl -n "$namespace" get deployment "$deployment" \
+                -o jsonpath='{.spec.template.spec.containers[0].imagePullPolicy}'
+            )"
+            actual_pull_secrets="$(
+              k3s_kubectl -n "$namespace" get deployment "$deployment" \
+                -o jsonpath='{range .spec.template.spec.imagePullSecrets[*]}{.name}{" "}{end}'
+            )"
+
+            if [[ "$actual_container" != "$container" ||
+              "$actual_image" != "$expected_image" ||
+              "$actual_pull_policy" != "Always" ||
+              " $actual_pull_secrets " != *" ghcr-credentials "* ]]; then
+              echo "Deployment $deployment does not have the required GHCR pod template." >&2
+              return 1
+            fi
+          }
+
+          changed_indices=()
+          rollback_on_failure() {
+            status=$?
+            if (( status == 0 || ${#changed_indices[@]} == 0 )); then
+              return
+            fi
+
+            trap - EXIT
+            echo "Deployment failed; restoring previous images for target $target." >&2
+            rollback_failed=0
+            for ((position=${#changed_indices[@]} - 1; position >= 0; position--)); do
+              index="${changed_indices[$position]}"
+              deployment="${deployments[$index]}"
+              container="${containers[$index]}"
+              previous_image="${previous_images[$index]}"
+
+              if ! patch_deployment "$deployment" "$container" "$previous_image"; then
+                echo "Failed to restore the previous image for $deployment." >&2
+                rollback_failed=1
+                continue
+              fi
+              if ! verify_deployment_template "$deployment" "$container" "$previous_image"; then
+                echo "Rollback template verification failed for $deployment." >&2
+                rollback_failed=1
+              fi
+              if ! k3s_kubectl -n "$namespace" rollout status \
+                "deployment/$deployment" --timeout=180s; then
+                echo "Rollback rollout failed for $deployment." >&2
+                rollback_failed=1
+              fi
+            done
+
+            if (( rollback_failed != 0 )); then
+              echo "Rollback was incomplete; inspect the target cluster manually." >&2
+            else
+              echo "Previous image references were restored." >&2
+            fi
+            exit "$status"
+          }
+          trap rollback_on_failure EXIT
+
+          for index in "${!deployments[@]}"; do
+            deployment="${deployments[$index]}"
+            container="${containers[$index]}"
+            desired_image="${desired_images[$index]}"
+
+            changed_indices+=("$index")
+            patch_deployment "$deployment" "$container" "$desired_image"
+            verify_deployment_template "$deployment" "$container" "$desired_image"
+            k3s_kubectl -n "$namespace" rollout status \
+              "deployment/$deployment" --timeout=180s
+          done
+
+          echo "All deployments for target $target completed rollout."
+          REMOTE_SCRIPT

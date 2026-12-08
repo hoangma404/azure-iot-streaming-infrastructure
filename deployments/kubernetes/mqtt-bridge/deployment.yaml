@@ -1,0 +1,51 @@
+﻿apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mqtt-bridge
+  namespace: iot-streaming
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mqtt-bridge
+  template:
+    metadata:
+      labels:
+        app: mqtt-bridge
+    spec:
+      imagePullSecrets:
+        - name: ghcr-credentials
+      containers:
+        - name: mqtt-bridge
+          image: ghcr.io/hoangma404/iot-mqtt-bridge:latest
+          imagePullPolicy: Always
+          command: ["python", "-u", "mqtt_to_kafka.py"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          env:
+            - name: MQTT_HOST
+              value: "mosquitto"
+            - name: MQTT_PORT
+              value: "1883"
+            - name: MQTT_TOPIC
+              value: "iot/sensors/data"
+            - name: MQTT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mqtt-bridge-credentials
+                  key: MQTT_BRIDGE_USERNAME
+            - name: MQTT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mqtt-bridge-credentials
+                  key: MQTT_BRIDGE_PASSWORD
+            - name: KAFKA_BOOTSTRAP
+              value: "kafka:9092"
+            - name: KAFKA_TOPIC
+              value: "iot-sensor-data"
+
