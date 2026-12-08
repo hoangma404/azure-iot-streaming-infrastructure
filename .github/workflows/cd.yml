@@ -196,9 +196,15 @@ jobs:
             deployment="$1"
             container="$2"
             image="$3"
-            printf -v patch \
-              '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"ghcr-credentials"}],"containers":[{"name":"%s","image":"%s","imagePullPolicy":"Always"}]}}}}' \
-              "$container" "$image"
+            if [[ "$deployment" == "mqtt-bridge" && "$container" == "mqtt-bridge" ]]; then
+              printf -v patch \
+                '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"ghcr-credentials"}],"containers":[{"name":"%s","image":"%s","imagePullPolicy":"Always","command":["python","-u","mqtt_to_kafka.py"]}]}}}}' \
+                "$container" "$image"
+            else
+              printf -v patch \
+                '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"ghcr-credentials"}],"containers":[{"name":"%s","image":"%s","imagePullPolicy":"Always"}]}}}}' \
+                "$container" "$image"
+            fi
             k3s_kubectl -n "$namespace" patch "deployment/$deployment" \
               --type=strategic --patch "$patch" >/dev/null
           }
