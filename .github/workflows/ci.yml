@@ -28,13 +28,17 @@ jobs:
           terraform_version: 1.17.1
 
       - name: Terraform Format Check
-        run: terraform fmt -check -recursive
+        run: terraform fmt -check -recursive infra
 
-      - name: Terraform Init
-        run: terraform init -backend=false -input=false
-
-      - name: Terraform Validate
-        run: terraform validate -no-color
+      - name: Terraform Init and Validate
+        run: |
+          for dir in infra/legacy infra/stacks/*; do
+            if ls "$dir"/*.tf >/dev/null 2>&1; then
+              echo "Validating $dir"
+              terraform -chdir="$dir" init -backend=false -input=false
+              terraform -chdir="$dir" validate -no-color
+            fi
+          done
 
   python:
     name: Python Checks
@@ -48,7 +52,6 @@ jobs:
           - generator
           - mqtt-bridge
           - spark-processor
-          - storage-consumer
 
     steps:
       - name: Checkout repository
@@ -60,7 +63,7 @@ jobs:
           python-version: "3.11"
 
       - name: Check MQTT TLS Test Syntax
-        run: python -m py_compile test_mqtt_tls.py
+        run: python -m py_compile scripts/test_mqtt_tls.py
 
       - name: Check Python Syntax
         run: python -m compileall -q services/${{ matrix.service }}
@@ -92,8 +95,6 @@ jobs:
             image: iot-mqtt-bridge
           - service: spark-processor
             image: iot-spark-processor
-          - service: storage-consumer
-            image: iot-storage-consumer
 
     steps:
       - name: Checkout repository
