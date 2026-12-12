@@ -1,4 +1,4 @@
-﻿# Terraform
+# Terraform
 .terraform/
 *.tfstate
 *.tfstate.*
@@ -57,3 +57,8 @@ README.backup.md
 
 # Local Docker image archives
 *.tar
+
+# Multi-subscription local configs & WireGuard keys
+scripts/cluster-nodes.json
+deployments/k3s/wireguard-fallback/wg0*.conf
+deployments/k3s/wireguard-fallback/*.key

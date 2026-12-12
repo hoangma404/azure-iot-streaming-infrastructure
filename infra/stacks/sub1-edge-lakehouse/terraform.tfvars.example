@@ -1,0 +1,8 @@
+subscription_id       = "00000000-0000-0000-0000-000000000001"
+location              = "malaysiawest"
+edge_vm_size          = "Standard_D2as_v5"
+loadgen_vm_size       = "Standard_B2as_v2"
+ssh_public_key_path   = "~/.ssh/id_ed25519.pub"
+allowed_client_cidrs  = ["1.2.3.4/32"]
+storage_account_name  = "stiotlakehouse2026lan"
+enable_wireguard_port = false

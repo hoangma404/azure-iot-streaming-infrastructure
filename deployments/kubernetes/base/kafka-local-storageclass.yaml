@@ -1,0 +1,79 @@
+# Local PersistentVolumes backed by the 64GB Standard SSD (E6) mounted at /mnt/kafka-data
+# on vm-kafka-1, vm-kafka-2, and vm-kafka-3.
+# Strimzi KafkaNodePool claims these via storageClassName: kafka-local.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: kafka-local
+provisioner: kubernetes.io/no-provisioner
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: pv-kafka-1
+spec:
+  capacity:
+    storage: 60Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: kafka-local
+  local:
+    path: /mnt/kafka-data
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - vm-kafka-1
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: pv-kafka-2
+spec:
+  capacity:
+    storage: 60Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: kafka-local
+  local:
+    path: /mnt/kafka-data
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - vm-kafka-2
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: pv-kafka-3
+spec:
+  capacity:
+    storage: 60Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: kafka-local
+  local:
+    path: /mnt/kafka-data
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - vm-kafka-3

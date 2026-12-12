@@ -1,169 +1,48 @@
+<#
+.SYNOPSIS
+    Update the allowed team IP rule on vm-edge-nsg (Sub 1) with your current public IPv4.
+.EXAMPLE
+    .\scripts\update-my-ip.ps1 -SubscriptionId "<SUB1_ID>"
+    .\scripts\update-my-ip.ps1 -SubscriptionId "<SUB1_ID>" -ExtraCidrs @("1.2.3.4/32", "5.6.7.8/32")
+#>
 
 [CmdletBinding()]
-param()
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$SubscriptionId,
+
+    [string]$ResourceGroup = "rg-iot-sub1-edge",
+    [string]$NsgName = "vm-edge-nsg",
+    [string]$RuleName = "Allow-Team-Public-TCP",
+    [string[]]$ExtraCidrs = @()
+)
 
 $ErrorActionPreference = "Stop"
 
-$ExpectedSubscription = "ce3393e8-e7d6-4603-88e9-aebc0f7f58a1"
-$TerraformDir = $PSScriptRoot
-$TfvarsPath = Join-Path $TerraformDir "terraform.tfvars"
-$PlanPath = Join-Path $TerraformDir "tfplan"
+Write-Host "=== Update Allowed IP on $NsgName ===" -ForegroundColor Cyan
 
-try {
-    Write-Host "=== Azure IoT Infrastructure ===" -ForegroundColor Cyan
+$publicIp = (Invoke-RestMethod -Uri "https://api.ipify.org" -TimeoutSec 10).Trim()
+$parsedIp = [System.Net.IPAddress]::Parse($publicIp)
+if ($parsedIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
+    throw "Public IP '$publicIp' is not IPv4."
+}
 
-    # 1. Get current public IPv4
-    Write-Host "`n[1/4] Getting current public IP..."
+$myCidr = "$publicIp/32"
+$allCidrs = @($myCidr) + $ExtraCidrs | Select-Object -Unique
 
-    $PublicIP = (Invoke-RestMethod `
-        -Uri "https://api.ipify.org" `
-        -TimeoutSec 10).Trim()
+Write-Host "Current IP : $myCidr" -ForegroundColor Green
+Write-Host "All CIDRs  : $($allCidrs -join ', ')" -ForegroundColor Yellow
 
-    $ParsedIP = [System.Net.IPAddress]::Parse($PublicIP)
-
-    if ($ParsedIP.AddressFamily -ne
-        [System.Net.Sockets.AddressFamily]::InterNetwork) {
-        throw "The public IP is not IPv4."
-    }
-
-    $NewCIDR = "$PublicIP/32"
-
-    Write-Host "Current public IP: $NewCIDR" -ForegroundColor Green
-
-    # 2. Verify Azure subscription
-    Write-Host "`n[2/4] Checking Azure subscription..."
-
-    $AccountJson = az account show --output json
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Azure CLI is not logged in."
-    }
-
-    $Account = $AccountJson | ConvertFrom-Json
-
-    if ($Account.id -ne $ExpectedSubscription) {
-        throw "Wrong Azure subscription."
-    }
-
-    Write-Host "Subscription verified: $($Account.name)" `
-        -ForegroundColor Green
-
-    # 3. Update terraform.tfvars
-    Write-Host "`n[3/4] Updating terraform.tfvars..."
-
-    $NewContent = "allowed_client_ip = `"$NewCIDR`""
-
-    $OldContent = if (Test-Path $TfvarsPath) {
-        (Get-Content $TfvarsPath -Raw).Trim()
-    } else {
-        ""
-    }
-
-    if ($OldContent -ne $NewContent) {
-        Set-Content -Path $TfvarsPath `
-            -Value $NewContent `
-            -Encoding utf8
-
-        Write-Host "terraform.tfvars updated." -ForegroundColor Green
-    }
-    else {
-        Write-Host "IP is already up to date." -ForegroundColor Green
-    }
-
-    # 4. Generate saved Terraform plan
-    Write-Host "`n[4/4] Generating Terraform plan..."
-
-    Push-Location $TerraformDir
-
-    try {
-        terraform plan -out=tfplan
-
-        if ($LASTEXITCODE -ne 0) {
-            throw "Terraform plan failed."
-        }
-    }
-    finally {
-        Pop-Location
-    }
-
-    
-Write-Host "`nPlan saved to: $PlanPath" -ForegroundColor Green
-
-# Inspect plan actions using Terraform JSON output
-Write-Host "`nInspecting planned resource actions..." `
-    -ForegroundColor Cyan
-
-$PlanJson = terraform show -json tfplan
+az network nsg rule update `
+    --subscription $SubscriptionId `
+    --resource-group $ResourceGroup `
+    --nsg-name $NsgName `
+    --name $RuleName `
+    --source-address-prefixes $allCidrs `
+    --output table
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Unable to inspect Terraform plan."
+    throw "Failed to update NSG rule $RuleName."
 }
 
-$PlanData = $PlanJson | ConvertFrom-Json
-
-$CreateCount  = 0
-$UpdateCount  = 0
-$DeleteCount  = 0
-$ReplaceCount = 0
-$NoOpCount    = 0
-
-foreach ($Resource in $PlanData.resource_changes) {
-    $Actions = $Resource.change.actions
-
-    if ($Actions -contains "create" -and
-        $Actions -contains "delete") {
-        $ReplaceCount++
-    }
-    elseif ($Actions -contains "delete") {
-        $DeleteCount++
-    }
-    elseif ($Actions -contains "create") {
-        $CreateCount++
-    }
-    elseif ($Actions -contains "update") {
-        $UpdateCount++
-    }
-    elseif ($Actions -contains "no-op") {
-        $NoOpCount++
-    }
-}
-
-Write-Host "`n========== PLAN SUMMARY ==========" `
-    -ForegroundColor Cyan
-
-Write-Host "Create:  $CreateCount"
-Write-Host "Update:  $UpdateCount"
-Write-Host "Delete:  $DeleteCount"
-Write-Host "Replace: $ReplaceCount"
-Write-Host "No-op:   $NoOpCount"
-
-if ($DeleteCount -gt 0 -or $ReplaceCount -gt 0) {
-    Write-Host "`nWARNING: Destructive changes detected!" `
-        -ForegroundColor Red
-
-    Write-Host "Do not apply this plan until it has been reviewed." `
-        -ForegroundColor Red
-}
-else {
-    Write-Host "`nNo delete or replace actions detected." `
-        -ForegroundColor Green
-}
-
-Write-Host "`nReview the plan before applying." `
-    -ForegroundColor Yellow
-
-Write-Host "The script will NEVER run terraform apply automatically." `
-    -ForegroundColor Cyan
-
-Write-Host "To apply manually after review:" `
-    -ForegroundColor Cyan
-
-Write-Host "terraform apply tfplan"
-
-}
-catch {
-    Write-Host "`nERROR: $($_.Exception.Message)" `
-        -ForegroundColor Red
-
-    exit 1
-}
+Write-Host "Updated $RuleName successfully." -ForegroundColor Green
