@@ -24,9 +24,10 @@ Nhóm có **4 tài khoản Azure for Students** (mỗi tài khoản 100 USD cred
 | `japaneast` | ~0.1120 USD/giờ | ~0.0980 USD/giờ | Ping xa hơn khu vực Đông Nam Á. |
 | `uaenorth` | Cao hơn | Cao hơn | Xa Việt Nam, độ trễ lớn. |
 
-**Quyết định Region:**
-* **Ưu tiên chọn `malaysiawest`** nếu cả 4 tài khoản đều có sẵn SKU `Standard_D2as_v5` (hoặc `Standard_B2as_v2`) khi chạy script kiểm tra ở Bước 0.
-* Nếu `malaysiawest` bị thiếu SKU (`SkuNotAvailable`) ở bất kỳ tài khoản nào → chuyển đồng bộ cả 4 tài khoản sang **`eastasia`** (hoặc `indonesiacentral`). **Tuyệt đối không đặt 4 tài khoản ở các region khác nhau** để tránh phí truyền dữ liệu liên vùng (0.08 USD/GB) và độ trễ cao.
+**Quyết định Region & SKU (đã kiểm tra thực tế trên cả 4 tài khoản):**
+* **Region chốt cứng:** **`eastasia`** — là region duy nhất gần Việt Nam xuất hiện đồng thời ở cả 4 tài khoản (Tuyền thiếu `malaysiawest`, Hoàng thiếu `indonesiacentral`), đồng thời hỗ trợ sẵn Auto-Shutdown 23:00 (`Microsoft.DevTestLab/schedules`).
+* **SKU VM chốt cứng:** **`Standard_B2as_v2`** (2 vCPU, 8 GB RAM — ~0.105 USD/giờ tại `eastasia`), do `Standard_D2as_v5` bị quota `0` trên Azure for Students.
+* **Cấu trúc Tenant:** Sub 2 (Hoàng), Sub 3 (Hải), Sub 4 (Tuyền) cùng Tenant trường HCMUT (VNet Peering nội bộ trực tiếp); Sub 1 (Lân) ở Tenant cá nhân (nối qua Cross-Tenant Peering hoặc WireGuard dự phòng).
 
 ---
 
@@ -196,17 +197,17 @@ flowchart LR
 
 ## 5. Dự toán chi phí (4 tài khoản Azure for Students — 0 VNĐ tiền túi)
 
-Đơn giá tính theo vùng ưu tiên **`malaysiawest`** *(nếu fallback sang `eastasia`, tổng cộng thêm khoảng 5–7 USD, vẫn dư >85% credit)*.
+Đơn giá tính theo vùng đã chốt **`eastasia`** với SKU **`Standard_B2as_v2`** (~0.105 USD/giờ).
 
 ### Kịch bản chạy gấp trong 4–7 ngày (~35 giờ bật cụm thực tế)
 
 | Subscription | Tài nguyên triển khai | Compute (35h) | Disk (1 tuần) | IP + ADLS + Peering | **Tổng (1 tuần)** | **Credit dư / 100 USD** |
 |---|---|---:|---:|---:|---:|---:|
-| **Sub 1** | `vm-edge` (`D2as_v5`, 35h) + `vm-loadgen` (`B2as_v2`, 15h) + ADLS Gen2 | 3.40 + 1.28 = **4.68 USD** | 2 × E4 ≈ **1.20 USD** | 1 IP (0.85) + ADLS (1.50) + Peering (1.00) = **3.35 USD** | **~9.23 USD** | **~90.77 USD** |
-| **Sub 2** | `vm-kafka-1` + `vm-kafka-2` (`2 × D2as_v5`, 35h) | **6.80 USD** | 2 × E4 + 2 × E6 ≈ **3.60 USD** | Peering **0.80 USD** | **~11.20 USD** | **~88.80 USD** |
-| **Sub 3** | `vm-kafka-3` + `vm-spark-1` (`2 × D2as_v5`, 35h) | **6.80 USD** | 2 × E4 + 1 × E6 ≈ **2.40 USD** | Peering **0.80 USD** | **~10.00 USD** | **~90.00 USD** |
-| **Sub 4** | `vm-spark-2` + `vm-spark-3` (`2 × D2as_v5`, 35h) | **6.80 USD** | 2 × E4 ≈ **1.20 USD** | Peering **0.50 USD** | **~8.50 USD** | **~91.50 USD** |
-| **TỔNG CẢ NHÓM** | **8 VM · 16 vCPU · 64 GB RAM** | **25.08 USD** | **8.40 USD** | **5.45 USD** | **~38.93 USD** | **Dư ~361 / 400 USD** |
+| **Sub 1** | `vm-edge` (`B2as_v2`, 35h) + `vm-loadgen` (`B2as_v2`, 15h) + ADLS Gen2 | 3.68 + 1.58 = **5.26 USD** | 2 × E4 ≈ **1.20 USD** | 1 IP (0.85) + ADLS (1.50) + Peering (1.00) = **3.35 USD** | **~9.81 USD** | **~90.19 USD** |
+| **Sub 2** | `vm-kafka-1` + `vm-kafka-2` (`2 × B2as_v2`, 35h) | **7.35 USD** | 2 × E4 + 2 × E6 ≈ **3.60 USD** | Peering **0.80 USD** | **~11.75 USD** | **~88.25 USD** |
+| **Sub 3** | `vm-kafka-3` + `vm-spark-1` (`2 × B2as_v2`, 35h) | **7.35 USD** | 2 × E4 + 1 × E6 ≈ **2.40 USD** | Peering **0.80 USD** | **~10.55 USD** | **~89.45 USD** |
+| **Sub 4** | `vm-spark-2` + `vm-spark-3` (`2 × B2as_v2`, 35h) | **7.35 USD** | 2 × E4 ≈ **1.20 USD** | Peering **0.50 USD** | **~9.05 USD** | **~90.95 USD** |
+| **TỔNG CẢ NHÓM** | **8 VM · 16 vCPU · 64 GB RAM** | **27.31 USD** | **8.40 USD** | **5.45 USD** | **~41.16 USD** | **Dư ~359 / 400 USD** |
 
 * Nếu sau 1 tuần cần giữ cụm thêm để chờ ngày bảo vệ (chỉ bật khi diễn tập, còn lại `deallocate`), chi phí phát sinh thêm chỉ khoảng **10–15 USD/tuần** → **0 VNĐ tiền túi**.
 * **5 quy tắc bắt buộc bảo toàn 0 VNĐ:**

@@ -1,0 +1,28 @@
+{
+  "subscriptions": [
+    {
+      "name": "sub1-edge",
+      "subscriptionId": "00000000-0000-0000-0000-000000000001",
+      "resourceGroup": "rg-iot-sub1-edge",
+      "vms": ["vm-edge", "vm-loadgen"]
+    },
+    {
+      "name": "sub2-kafka-ab",
+      "subscriptionId": "00000000-0000-0000-0000-000000000002",
+      "resourceGroup": "rg-iot-sub2-kafka",
+      "vms": ["vm-kafka-1", "vm-kafka-2"]
+    },
+    {
+      "name": "sub3-kafka-c-spark-1",
+      "subscriptionId": "00000000-0000-0000-0000-000000000003",
+      "resourceGroup": "rg-iot-sub3-mixed",
+      "vms": ["vm-kafka-3", "vm-spark-1"]
+    },
+    {
+      "name": "sub4-spark-23",
+      "subscriptionId": "00000000-0000-0000-0000-000000000004",
+      "resourceGroup": "rg-iot-sub4-spark",
+      "vms": ["vm-spark-2", "vm-spark-3"]
+    }
+  ]
+}

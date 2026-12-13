@@ -1,0 +1,24 @@
+# Example /etc/wireguard/wg0.conf for WireGuard fallback mesh (0 USD).
+# Replace <PRIVATE_KEY>, <PEER_PUBLIC_KEY>, and <PEER_ENDPOINT_IP>.
+#
+# Overlay IP plan (use these IPs as --node-ip when installing K3s):
+#   vm-edge    : 10.99.0.1/24
+#   vm-kafka-1 : 10.99.0.11/24
+#   vm-kafka-2 : 10.99.0.12/24
+#   vm-kafka-3 : 10.99.0.13/24
+#   vm-spark-1 : 10.99.0.21/24
+#   vm-spark-2 : 10.99.0.22/24
+#   vm-spark-3 : 10.99.0.23/24
+#   vm-loadgen : 10.99.0.31/24
+
+[Interface]
+Address = 10.99.0.1/24
+ListenPort = 51820
+PrivateKey = <THIS_VM_PRIVATE_KEY>
+
+# Example peer: vm-kafka-1
+[Peer]
+PublicKey = <VM_KAFKA_1_PUBLIC_KEY>
+AllowedIPs = 10.99.0.11/32
+Endpoint = <VM_KAFKA_1_ENDPOINT_IP>:51820
+PersistentKeepalive = 25

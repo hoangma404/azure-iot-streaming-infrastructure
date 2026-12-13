@@ -1,0 +1,27 @@
+sub1 = {
+  subscription_id     = "00000000-0000-0000-0000-000000000001"
+  resource_group_name = "rg-iot-sub1-edge"
+  vnet_name           = "vnet-iot-sub1"
+  vnet_id             = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-iot-sub1-edge/providers/Microsoft.Network/virtualNetworks/vnet-iot-sub1"
+}
+
+sub2 = {
+  subscription_id     = "00000000-0000-0000-0000-000000000002"
+  resource_group_name = "rg-iot-sub2-kafka"
+  vnet_name           = "vnet-iot-sub2"
+  vnet_id             = "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-iot-sub2-kafka/providers/Microsoft.Network/virtualNetworks/vnet-iot-sub2"
+}
+
+sub3 = {
+  subscription_id     = "00000000-0000-0000-0000-000000000003"
+  resource_group_name = "rg-iot-sub3-mixed"
+  vnet_name           = "vnet-iot-sub3"
+  vnet_id             = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-iot-sub3-mixed/providers/Microsoft.Network/virtualNetworks/vnet-iot-sub3"
+}
+
+sub4 = {
+  subscription_id     = "00000000-0000-0000-0000-000000000004"
+  resource_group_name = "rg-iot-sub4-spark"
+  vnet_name           = "vnet-iot-sub4"
+  vnet_id             = "/subscriptions/00000000-0000-0000-0000-000000000004/resourceGroups/rg-iot-sub4-spark/providers/Microsoft.Network/virtualNetworks/vnet-iot-sub4"
+}
