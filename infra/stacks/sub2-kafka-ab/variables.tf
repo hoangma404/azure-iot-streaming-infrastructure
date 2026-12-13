@@ -6,7 +6,7 @@ variable "subscription_id" {
 variable "location" {
   description = "Common Azure region across all 4 subscriptions"
   type        = string
-  default     = "malaysiawest"
+  default     = "eastasia"
 }
 
 variable "resource_group_name" {
@@ -16,7 +16,7 @@ variable "resource_group_name" {
 
 variable "vm_size" {
   type    = string
-  default = "Standard_D2as_v5"
+  default = "Standard_B2as_v2"
 }
 
 variable "ssh_public_key_path" {

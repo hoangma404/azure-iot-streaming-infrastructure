@@ -89,6 +89,12 @@ variable "enable_wireguard_port" {
   default     = false
 }
 
+variable "enable_auto_shutdown" {
+  description = "Enable Azure DevTestLab auto-shutdown schedule (set false in regions without DevTestLab like malaysiawest)"
+  type        = bool
+  default     = true
+}
+
 variable "auto_shutdown_time" {
   description = "Daily auto-shutdown time in HHMM format (24-hour)"
   type        = string

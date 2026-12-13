@@ -22,7 +22,7 @@
 ### 👤 1. Lân — Hạ tầng Cloud, Mạng Multi-Subscription & Cụm K3s
 
 **Ngày 1 — Kiểm tra 4 Sub, Tái cấu trúc & Dựng 8 VM + ADLS Gen2:**
-* Viết `scripts/check-student-subs.ps1` để cả 4 bạn chạy kiểm tra Tenant ID, Policy Allowed Regions và SKU Quota (`D2as_v5` / `B2as_v2`) tại `malaysiawest` (dự phòng `eastasia`).
+* Viết `scripts/check-student-subs.ps1` để cả 4 bạn chạy kiểm tra Tenant ID, Policy Allowed Regions và SKU Quota (đã chốt cứng Region **`eastasia`**, SKU **`Standard_B2as_v2`**; Sub 2/3/4 cùng Tenant HCMUT, Sub 1 khác Tenant).
 * Tái cấu trúc cây thư mục repo theo `plan.md` (chuyển các file `.tf` cũ vào `infra/legacy/`, chuyển `iot-hub-bridge` và `storage-consumer` vào `services/legacy/`).
 * Viết Terraform gọn nhẹ (`infra/modules/vnet`, `vm-node`, `adls-lakehouse` và 4 stacks `sub1..sub4`):
   * 8 VM với **Auto-Shutdown 23:00 hàng ngày**, chỉ gắn 1 Public IP duy nhất trên `vm-edge`, gắn 3 Data Disk E6 (64 GB) cho 3 VM Kafka.

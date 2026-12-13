@@ -38,6 +38,7 @@ module "vm_edge" {
   allowed_client_cidrs  = var.allowed_client_cidrs
   public_tcp_ports      = ["22", "31884", "32006"]
   enable_wireguard_port = var.enable_wireguard_port
+  enable_auto_shutdown  = var.enable_auto_shutdown
   tags                  = merge(local.common_tags, { role = "edge-k3s-server" })
 }
 
@@ -53,6 +54,7 @@ module "vm_loadgen" {
   create_public_ip      = false
   enable_data_disk      = false
   enable_wireguard_port = var.enable_wireguard_port
+  enable_auto_shutdown  = var.enable_auto_shutdown
   tags                  = merge(local.common_tags, { role = "load-generator" })
 }
 

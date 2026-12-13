@@ -136,6 +136,7 @@ resource "azurerm_virtual_machine_data_disk_attachment" "data" {
 }
 
 resource "azurerm_dev_test_global_vm_shutdown_schedule" "this" {
+  count                 = var.enable_auto_shutdown ? 1 : 0
   virtual_machine_id    = azurerm_linux_virtual_machine.this.id
   location              = var.location
   enabled               = true

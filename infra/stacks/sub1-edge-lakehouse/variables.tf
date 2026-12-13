@@ -4,9 +4,9 @@ variable "subscription_id" {
 }
 
 variable "location" {
-  description = "Common Azure region across all 4 subscriptions (prefer malaysiawest, fallback eastasia)"
+  description = "Common Azure region across all 4 subscriptions"
   type        = string
-  default     = "malaysiawest"
+  default     = "eastasia"
 }
 
 variable "resource_group_name" {
@@ -16,7 +16,7 @@ variable "resource_group_name" {
 
 variable "edge_vm_size" {
   type    = string
-  default = "Standard_D2as_v5"
+  default = "Standard_B2as_v2"
 }
 
 variable "loadgen_vm_size" {
@@ -44,4 +44,10 @@ variable "enable_wireguard_port" {
   description = "Set true if using WireGuard mesh fallback instead of VNet Peering"
   type        = bool
   default     = false
+}
+
+variable "enable_auto_shutdown" {
+  description = "Enable daily 23:00 auto-shutdown (supported in eastasia)"
+  type        = bool
+  default     = true
 }
