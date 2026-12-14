@@ -36,6 +36,7 @@ venv/
 
 # Local staging and temporary files
 incoming/
+local-lakehouse/
 *.log
 
 # OS and editor files

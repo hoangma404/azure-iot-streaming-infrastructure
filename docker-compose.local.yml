@@ -1,0 +1,174 @@
+name: iot-lakehouse-local
+
+services:
+  emqx:
+    image: emqx/emqx:5.8
+    container_name: iot-local-emqx
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+      - "18083:18083"
+    environment:
+      EMQX_PERSISTENCE__ENABLE: "false"
+    healthcheck:
+      test: ["CMD", "emqx", "ctl", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  kafka:
+    image: apache/kafka:4.0.0
+    container_name: iot-local-kafka
+    restart: unless-stopped
+    ports:
+      - "9092:29092"
+    environment:
+      CLUSTER_ID: "4L6g3nShT-eMCtK--X86sw"
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,EXTERNAL://:29092,CONTROLLER://:9093"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092,EXTERNAL://localhost:9092"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_NUM_PARTITIONS: "12"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_LOG_DIRS: "/var/lib/kafka/data"
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  kafka-init:
+    image: apache/kafka:4.0.0
+    container_name: iot-local-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
+          --create --if-not-exists \
+          --topic ${KAFKA_TOPIC:-iot-sensor-data} \
+          --partitions 12 \
+          --replication-factor 1
+        echo "Kafka topic '${KAFKA_TOPIC:-iot-sensor-data}' is ready."
+    restart: "no"
+
+  mqtt-bridge:
+    build:
+      context: ./services/mqtt-bridge
+    container_name: iot-local-mqtt-bridge
+    restart: unless-stopped
+    depends_on:
+      emqx:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      MQTT_HOST: emqx
+      MQTT_PORT: "1883"
+      MQTT_TOPIC: ${MQTT_TOPIC:-iot/sensors/data}
+      MQTT_USERNAME: ${MQTT_USERNAME:-iot-local}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-iot-local}
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-iot-sensor-data}
+
+  generator:
+    build:
+      context: ./services/generator
+    container_name: iot-local-generator
+    restart: unless-stopped
+    depends_on:
+      mqtt-bridge:
+        condition: service_started
+    environment:
+      MQTT_HOST: emqx
+      MQTT_PORT: "1883"
+      MQTT_TOPIC: ${MQTT_TOPIC:-iot/sensors/data}
+      MQTT_USERNAME: ${MQTT_USERNAME:-iot-local}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-iot-local}
+      MQTT_USE_TLS: "false"
+      SEND_INTERVAL: ${SEND_INTERVAL:-2}
+      SENSOR_COUNT: ${SENSOR_COUNT:-50}
+
+  spark-processor:
+    build:
+      context: ./services/spark-processor
+    container_name: iot-local-spark-processor
+    restart: unless-stopped
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    mem_limit: 4g
+    cpus: "2.0"
+    environment:
+      SPARK_MASTER: local[*]
+      SPARK_SHUFFLE_PARTITIONS: "12"
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-iot-sensor-data}
+      LAKEHOUSE_BASE_PATH: /lakehouse
+      CHECKPOINT_BASE_PATH: /lakehouse/_checkpoints
+      PROCESS_INTERVAL: ${PROCESS_INTERVAL:-10}
+      MAX_OFFSETS_PER_TRIGGER: ${MAX_OFFSETS_PER_TRIGGER:-300000}
+      ACTIVE_WINDOW_MINUTES: ${ACTIVE_WINDOW_MINUTES:-5}
+      TEMPERATURE_ALERT_THRESHOLD: ${TEMPERATURE_ALERT_THRESHOLD:-40}
+      VIBRATION_ALERT_THRESHOLD: ${VIBRATION_ALERT_THRESHOLD:-1.0}
+      PYSPARK_PYTHON: python3
+    volumes:
+      - ./local-lakehouse:/lakehouse
+
+  dashboard:
+    build:
+      context: ./services/dashboard
+    container_name: iot-local-dashboard
+    restart: unless-stopped
+    depends_on:
+      spark-processor:
+        condition: service_started
+    ports:
+      - "${DASHBOARD_PORT:-2006}:8501"
+    environment:
+      LAKEHOUSE_BASE_PATH: /lakehouse
+    volumes:
+      - ./local-lakehouse:/lakehouse:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=5)",
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:latest
+    container_name: iot-local-kafka-ui
+    profiles: ["tools"]
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8088:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local-iot
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+
+volumes:
+  kafka_data:
