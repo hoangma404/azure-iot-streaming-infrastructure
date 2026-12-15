@@ -1,0 +1,104 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-master
+  namespace: iot-streaming
+  labels:
+    app: spark-master
+spec:
+  type: ClusterIP
+  selector:
+    app: spark-master
+  ports:
+    - name: spark
+      port: 7077
+      targetPort: 7077
+    - name: webui
+      port: 8080
+      targetPort: 8080
+    - name: rest
+      port: 6066
+      targetPort: 6066
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-master
+  namespace: iot-streaming
+  labels:
+    app: spark-master
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: spark-master
+  template:
+    metadata:
+      labels:
+        app: spark-master
+    spec:
+      nodeSelector:
+        workload: spark
+      tolerations:
+        - key: workload
+          operator: Equal
+          value: spark
+          effect: NoSchedule
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - vm-spark-1
+      imagePullSecrets:
+        - name: ghcr-credentials
+      containers:
+        - name: spark-master
+          image: ghcr.io/hoangma404/iot-spark-processor:latest
+          imagePullPolicy: Always
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: SPARK_NO_DAEMONIZE
+              value: "true"
+          command: ["/bin/sh", "-c"]
+          args:
+            - exec spark-class org.apache.spark.deploy.master.Master --host "${POD_IP}" --port 7077 --webui-port 8080
+          ports:
+            - name: spark
+              containerPort: 7077
+            - name: webui
+              containerPort: 8080
+            - name: rest
+              containerPort: 6066
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3

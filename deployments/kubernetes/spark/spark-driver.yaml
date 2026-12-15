@@ -1,0 +1,130 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-driver
+  namespace: iot-streaming
+  labels:
+    app: spark-driver
+spec:
+  clusterIP: None
+  selector:
+    app: spark-driver
+  ports:
+    - name: driver-rpc
+      port: 7078
+      targetPort: 7078
+    - name: blockmanager
+      port: 7079
+      targetPort: 7079
+    - name: spark-ui
+      port: 4040
+      targetPort: 4040
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-driver
+  namespace: iot-streaming
+  labels:
+    app: spark-driver
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: spark-driver
+  template:
+    metadata:
+      labels:
+        app: spark-driver
+    spec:
+      nodeSelector:
+        workload: spark
+      tolerations:
+        - key: workload
+          operator: Equal
+          value: spark
+          effect: NoSchedule
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: spark-master
+                topologyKey: kubernetes.io/hostname
+      imagePullSecrets:
+        - name: ghcr-credentials
+      containers:
+        - name: spark-driver
+          image: ghcr.io/hoangma404/iot-spark-processor:latest
+          imagePullPolicy: Always
+          envFrom:
+            - secretRef:
+                name: adls-credentials
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            # Verify exact Strimzi Kafka bootstrap service name with Hoang before applying.
+            - name: KAFKA_BOOTSTRAP
+              value: "iot-kafka-kafka-bootstrap.iot-streaming.svc.cluster.local:9092"
+            - name: KAFKA_TOPIC
+              value: "iot-sensor-data"
+            - name: KAFKA_STARTING_OFFSETS
+              value: "earliest"
+            - name: PROCESS_INTERVAL
+              value: "10"
+            - name: MAX_OFFSETS_PER_TRIGGER
+              value: "300000"
+            - name: TEMPERATURE_ALERT_THRESHOLD
+              value: "40.0"
+            - name: VIBRATION_ALERT_THRESHOLD
+              value: "1.0"
+            - name: SPARK_SHUFFLE_PARTITIONS
+              value: "12"
+            - name: PYSPARK_PYTHON
+              value: "python3"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              python -c "
+              import socket, time
+              while True:
+                  try:
+                      with socket.create_connection(('spark-master.iot-streaming.svc.cluster.local', 7077), timeout=2):
+                          break
+                  except OSError:
+                      print('Waiting for spark-master:7077...', flush=True)
+                      time.sleep(3)
+              "
+              exec spark-submit \
+                --master spark://spark-master.iot-streaming.svc.cluster.local:7077 \
+                --deploy-mode client \
+                --conf "spark.driver.host=${POD_IP}" \
+                --conf "spark.driver.bindAddress=0.0.0.0" \
+                --conf "spark.driver.port=7078" \
+                --conf "spark.blockManager.port=7079" \
+                --conf "spark.executor.instances=3" \
+                --conf "spark.executor.cores=2" \
+                --conf "spark.executor.memory=4g" \
+                --conf "spark.cores.max=6" \
+                --conf "spark.sql.shuffle.partitions=12" \
+                /workspace/spark_processor.py
+          ports:
+            - name: driver-rpc
+              containerPort: 7078
+            - name: blockmanager
+              containerPort: 7079
+            - name: spark-ui
+              containerPort: 4040
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "768Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1536Mi"
