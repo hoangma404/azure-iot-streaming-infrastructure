@@ -31,5 +31,6 @@ RUN printf 'from pyspark.sql import SparkSession\nSparkSession.builder.master("l
 
 COPY common.py .
 COPY spark_processor.py .
+COPY maintenance.py .
 
 CMD ["python", "-u", "spark_processor.py"]
