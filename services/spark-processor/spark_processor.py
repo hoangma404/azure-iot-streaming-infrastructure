@@ -126,8 +126,19 @@ def split_silver_records(raw_stage_df):
         )
     )
 
+    all_parsed_fields_null = (
+        F.col("_parsed").isNull()
+        | (
+            F.col("_parsed.device_id").isNull()
+            & F.col("_parsed.timestamp").isNull()
+            & F.col("_parsed.temperature").isNull()
+            & F.col("_parsed.humidity").isNull()
+            & F.col("_parsed.vibration").isNull()
+        )
+    )
+
     quarantine_reason = (
-        F.when(F.col("_parsed").isNull(), F.lit("malformed_json"))
+        F.when(all_parsed_fields_null, F.lit("malformed_json"))
         .when(F.col("device_id").isNull() | (F.col("device_id") == ""), F.lit("invalid_device_id"))
         .when(F.col("event_time").isNull(), F.lit("invalid_timestamp"))
         .otherwise(F.lit("out_of_range_or_null_metric"))
