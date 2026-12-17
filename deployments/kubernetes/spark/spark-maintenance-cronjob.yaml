@@ -1,0 +1,70 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: spark-lakehouse-maintenance
+  namespace: iot-streaming
+  labels:
+    app: spark-lakehouse-maintenance
+spec:
+  schedule: "*/30 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app: spark-lakehouse-maintenance
+        spec:
+          restartPolicy: Never
+          nodeSelector:
+            workload: spark
+          tolerations:
+            - key: workload
+              operator: Equal
+              value: spark
+              effect: NoSchedule
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  podAffinityTerm:
+                    labelSelector:
+                      matchExpressions:
+                        - key: app
+                          operator: In
+                          values:
+                            - spark-master
+                            - spark-driver
+                    topologyKey: kubernetes.io/hostname
+          imagePullSecrets:
+            - name: ghcr-credentials
+          containers:
+            - name: maintenance
+              image: ghcr.io/hoangma404/iot-spark-processor:latest
+              imagePullPolicy: Always
+              envFrom:
+                - secretRef:
+                    name: adls-credentials
+              env:
+                # Run locally inside the CronJob pod so it does not compete for Standalone cores.
+                - name: SPARK_MASTER
+                  value: "local[2]"
+                - name: SPARK_SHUFFLE_PARTITIONS
+                  value: "4"
+                - name: VACUUM_RETAIN_HOURS
+                  value: "24"
+                - name: RUN_ZORDER
+                  value: "true"
+                - name: PYSPARK_PYTHON
+                  value: "python3"
+              command: ["python", "-u", "/workspace/maintenance.py"]
+              resources:
+                requests:
+                  cpu: "250m"
+                  memory: "512Mi"
+                limits:
+                  cpu: "1000m"
+                  memory: "1536Mi"
