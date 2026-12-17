@@ -1,0 +1,104 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: emqx
+  namespace: iot-streaming
+  labels:
+    app: emqx
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: emqx
+  template:
+    metadata:
+      labels:
+        app: emqx
+    spec:
+      nodeSelector:
+        workload: edge
+      containers:
+        - name: emqx
+          image: emqx/emqx:5.8
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: mqtt
+              containerPort: 1883
+              protocol: TCP
+            - name: mqtts
+              containerPort: 8883
+              protocol: TCP
+            - name: dashboard
+              containerPort: 18083
+              protocol: TCP
+          env:
+            - name: EMQX_PERSISTENCE__ENABLE
+              value: "false"
+            - name: EMQX_LOG__CONSOLE_HANDLER__LEVEL
+              value: "warning"
+            - name: EMQX_LISTENERS__TCP__DEFAULT__MAX_CONNECTIONS
+              value: "102400"
+            - name: EMQX_LISTENERS__SSL__DEFAULT__MAX_CONNECTIONS
+              value: "102400"
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1536Mi"
+          readinessProbe:
+            tcpSocket:
+              port: mqtt
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: mqtt
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: emqx
+  namespace: iot-streaming
+  labels:
+    app: emqx
+spec:
+  type: ClusterIP
+  selector:
+    app: emqx
+  ports:
+    - name: mqtt
+      port: 1883
+      targetPort: 1883
+      protocol: TCP
+    - name: dashboard
+      port: 18083
+      targetPort: 18083
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: emqx-tls
+  namespace: iot-streaming
+  labels:
+    app: emqx
+spec:
+  type: NodePort
+  selector:
+    app: emqx
+  ports:
+    - name: mqtts
+      port: 8883
+      targetPort: 8883
+      nodePort: 31884
+      protocol: TCP
