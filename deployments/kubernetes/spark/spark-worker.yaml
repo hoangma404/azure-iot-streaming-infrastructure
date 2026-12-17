@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-worker
+  namespace: iot-streaming
+  labels:
+    app: spark-worker
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: spark-worker
+  template:
+    metadata:
+      labels:
+        app: spark-worker
+    spec:
+      nodeSelector:
+        workload: spark
+      tolerations:
+        - key: workload
+          operator: Equal
+          value: spark
+          effect: NoSchedule
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: spark-worker
+              topologyKey: kubernetes.io/hostname
+      imagePullSecrets:
+        - name: ghcr-credentials
+      containers:
+        - name: spark-worker
+          image: ghcr.io/hoangma404/iot-spark-processor:latest
+          imagePullPolicy: Always
+          envFrom:
+            - secretRef:
+                name: adls-credentials
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: SPARK_WORKER_CORES
+              value: "2"
+            - name: SPARK_WORKER_MEMORY
+              value: "5g"
+            - name: SPARK_NO_DAEMONIZE
+              value: "true"
+          command: ["/bin/sh", "-c"]
+          args:
+            - >-
+              exec spark-class org.apache.spark.deploy.worker.Worker
+              --host "${POD_IP}"
+              --webui-port 8081
+              --cores "${SPARK_WORKER_CORES}"
+              --memory "${SPARK_WORKER_MEMORY}"
+              spark://spark-master.iot-streaming.svc.cluster.local:7077
+          ports:
+            - name: webui
+              containerPort: 8081
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "2Gi"
+            limits:
+              cpu: "1800m"
+              memory: "5632Mi"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8081
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8081
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
