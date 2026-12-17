@@ -13,6 +13,8 @@ spec:
       labels:
         app: dashboard
     spec:
+      nodeSelector:
+        workload: edge
       imagePullSecrets:
         - name: ghcr-credentials
       containers:
@@ -24,16 +26,14 @@ spec:
               containerPort: 8501
           resources:
             requests:
-              cpu: "100m"
-              memory: "256Mi"
+              cpu: "200m"
+              memory: "512Mi"
             limits:
-              cpu: "500m"
-              memory: "1Gi"
-          env:
-            - name: AZURE_STORAGE_ACCOUNT_URL
-              value: "https://stiotstreaming2026.blob.core.windows.net"
-            - name: PROCESSED_CONTAINER
-              value: "iot-processed"
+              cpu: "1000m"
+              memory: "1536Mi"
+          envFrom:
+            - secretRef:
+                name: adls-credentials
           readinessProbe:
             httpGet:
               path: /_stcore/health

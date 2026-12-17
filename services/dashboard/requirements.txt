@@ -1,6 +1,5 @@
-azure-storage-blob>=12.24,<13
-azure-identity>=1.19,<2
+deltalake>=0.25,<1.0
+pyarrow>=16
 streamlit==1.42.0
 pandas==2.2.3
 plotly==6.0.0
-streamlit-autorefresh==1.0.1
