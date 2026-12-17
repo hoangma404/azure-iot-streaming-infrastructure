@@ -1,10 +1,12 @@
-﻿apiVersion: apps/v1
+apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: mqtt-bridge
   namespace: iot-streaming
+  labels:
+    app: mqtt-bridge
 spec:
-  replicas: 1
+  replicas: 3
   selector:
     matchLabels:
       app: mqtt-bridge
@@ -13,6 +15,8 @@ spec:
       labels:
         app: mqtt-bridge
     spec:
+      nodeSelector:
+        workload: edge
       imagePullSecrets:
         - name: ghcr-credentials
       containers:
@@ -22,30 +26,47 @@ spec:
           command: ["python", "-u", "mqtt_to_kafka.py"]
           resources:
             requests:
-              cpu: 100m
-              memory: 128Mi
+              cpu: "150m"
+              memory: "128Mi"
             limits:
-              cpu: 500m
-              memory: 512Mi
+              cpu: "500m"
+              memory: "512Mi"
           env:
             - name: MQTT_HOST
-              value: "mosquitto"
+              value: "emqx"
             - name: MQTT_PORT
               value: "1883"
             - name: MQTT_TOPIC
               value: "iot/sensors/data"
+            - name: MQTT_SHARE_GROUP
+              value: "iot-bridge"
+            - name: MQTT_QOS
+              value: "0"
             - name: MQTT_USERNAME
               valueFrom:
                 secretKeyRef:
                   name: mqtt-bridge-credentials
                   key: MQTT_BRIDGE_USERNAME
+                  optional: true
             - name: MQTT_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: mqtt-bridge-credentials
                   key: MQTT_BRIDGE_PASSWORD
+                  optional: true
             - name: KAFKA_BOOTSTRAP
-              value: "kafka:9092"
+              value: "iot-kafka-kafka-bootstrap.iot-streaming.svc.cluster.local:9092"
             - name: KAFKA_TOPIC
               value: "iot-sensor-data"
-
+            - name: KAFKA_LINGER_MS
+              value: "20"
+            - name: KAFKA_BATCH_SIZE
+              value: "131072"
+            - name: KAFKA_COMPRESSION_TYPE
+              value: "lz4"
+            - name: KAFKA_ACKS
+              value: "1"
+            - name: KAFKA_QUEUE_MAX_MESSAGES
+              value: "500000"
+            - name: STATS_INTERVAL_SEC
+              value: "5"
