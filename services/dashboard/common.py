@@ -1,3 +1,4 @@
+"""Đọc 3 bảng Gold Delta (local hoặc ADLS Gen2) bằng delta-rs. File này không phụ thuộc Streamlit."""
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -77,6 +78,9 @@ def _existing(dt, wanted):
 def load_latest_state(version=None):
     dt = open_table("device_latest_state", version)
     df = dt.to_pyarrow_table(columns=_existing(dt, LATEST_STATE_COLS)).to_pandas()
+    for c in ("temperature_alert", "vibration_alert"):
+        if c in df.columns:
+            df[c] = df[c].fillna(False).astype(bool)
     return _to_local_time(df, ["latest_reading_time", "last_seen", "updated_at"])
 
 
@@ -99,6 +103,7 @@ def load_metrics_1m(minutes=60):
             t = dt.to_pyarrow_table(
                 columns=_existing(dt, METRICS_1M_COLS),
                 partitions=[("metric_date", "=", d.isoformat())],
+                filters=[("window_start", ">=", cutoff)],
             )
             frames.append(t.to_pandas())
         except Exception:
@@ -124,3 +129,19 @@ def table_history(name, limit=50):
         for h in hist
     ]
     return pd.DataFrame(rows).sort_values("version", ascending=False), dt.version()
+
+
+SNAPSHOT_COLS = {
+    "device_latest_state": LATEST_STATE_COLS,
+    "device_metrics_1m": METRICS_1M_COLS,
+    "pipeline_kpi": KPI_COLS,
+}
+
+
+def load_snapshot(name, version, limit=2000):
+    """Đọc 1 version cũ của bảng; chỉ lấy `limit` dòng đầu để bảng lớn vẫn nhanh."""
+    dt = open_table(name, version)
+    ds = dt.to_pyarrow_dataset()
+    total = ds.count_rows()
+    df = ds.head(limit, columns=_existing(dt, SNAPSHOT_COLS[name])).to_pandas()
+    return df, total

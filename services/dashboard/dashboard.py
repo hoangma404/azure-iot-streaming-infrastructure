@@ -5,7 +5,6 @@ import sys
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from streamlit_autorefresh import st_autorefresh
 
 import common
 
@@ -24,11 +23,10 @@ with st.sidebar:
     st.header("⚙️ Cài đặt")
     auto = st.toggle("Tự động làm mới", value=True)
     refresh_sec = st.slider("Chu kỳ làm mới (giây)", 5, 60, 10, disabled=not auto)
-    top_n = st.slider("Top-N thiết bị hiển thị", 10, 50, 30)
+    top_n = st.slider("Top-N thiết bị hiển thị", 10, 30, 30)
     kpi_batches = st.slider("Số batch KPI gần nhất", 30, 720, 180, help="1 batch ≈ 10 giây")
     st.caption("Thời gian hiển thị theo giờ Việt Nam (UTC+7).")
-if auto:
-    st_autorefresh(interval=refresh_sec * 1000, key="dashboard_refresh")
+RUN_EVERY = refresh_sec if auto else None  # chỉ làm mới riêng từng tab, không đóng ô chọn ở tab khác
 
 
 def safe_msg(exc):
@@ -56,6 +54,11 @@ def cached_history(name):
     return common.table_history(name)
 
 
+@st.cache_data(show_spinner=False, max_entries=20)
+def cached_snapshot(name, version):
+    return common.load_snapshot(name, version)  # version cũ không đổi nên cache vĩnh viễn
+
+
 def fmt(v, f, waiting="Đang chờ Spark"):
     return waiting if v is None or pd.isna(v) else f.format(v)
 
@@ -65,7 +68,8 @@ tab_live, tab_trend, tab_tt = st.tabs(
 )
 
 # =============== TAB 1: REALTIME ===============
-with tab_live:
+@st.fragment(run_every=RUN_EVERY)
+def render_live(top_n, kpi_batches):
     try:
         kpi = cached_kpi(kpi_batches)
         latest = cached_latest()
@@ -73,11 +77,11 @@ with tab_live:
         logger.warning("read_gold_failed %s: %s", type(exc).__name__, safe_msg(exc))
         st.info("Đang chờ bảng Gold từ Spark (hoặc chưa kết nối được Lakehouse).")
         st.caption(f"Chi tiết: {safe_msg(exc)}")
-        st.stop()
+        return
 
     if kpi.empty or latest.empty:
         st.info("Bảng Gold đang trống. Vui lòng đợi Spark hoàn tất batch đầu tiên.")
-        st.stop()
+        return
 
     last = kpi.iloc[-1]
     interval = last.get("process_interval_sec", 10)
@@ -208,8 +212,13 @@ with tab_live:
         f"Batch cuối ghi lúc {last['recorded_at']} (giờ VN)."
     )
 
+
+with tab_live:
+    render_live(top_n, kpi_batches)
+
 # =============== TAB 2: XU HƯỚNG 1 PHÚT ===============
-with tab_trend:
+@st.fragment(run_every=(30 if auto else None))
+def render_trend():
     st.subheader("📈 Chỉ số theo cửa sổ 1 phút (gold/device_metrics_1m)")
     minutes = st.select_slider("Khoảng thời gian", options=[15, 30, 60, 120, 240], value=60,
                                format_func=lambda m: f"{m} phút gần nhất")
@@ -254,6 +263,10 @@ with tab_trend:
             use_container_width=True,
         )
 
+
+with tab_trend:
+    render_trend()
+
 # =============== TAB 3: TIME TRAVEL ===============
 with tab_tt:
     st.subheader("⏳ Lakehouse Time Travel (Delta Lake)")
@@ -272,20 +285,12 @@ with tab_tt:
     ver = st.selectbox("Chọn Version", versions, index=0)
 
     try:
-        dt = common.open_table(name, version=ver)
-        cols = common._existing(dt, {
-            "device_latest_state": common.LATEST_STATE_COLS,
-            "device_metrics_1m": common.METRICS_1M_COLS,
-            "pipeline_kpi": common.KPI_COLS,
-        }[name])
-        if name == "device_metrics_1m":
-            st.caption("Bảng này lớn nên chỉ hiển thị 2.000 dòng đầu của version đã chọn.")
-        snap = dt.to_pyarrow_table(columns=cols).to_pandas()
-        total_rows = len(snap)
-        snap = snap.head(2000)
+        snap, total_rows = cached_snapshot(name, ver)
     except Exception as exc:
         st.error(f"Không đọc được version {ver}: {safe_msg(exc)}")
         st.stop()
+    if total_rows > len(snap):
+        st.caption(f"Bảng lớn: chỉ hiển thị {len(snap):,} dòng đầu của version {ver}.")
 
     k1, k2 = st.columns(2)
     k1.metric("Số dòng trong version", f"{total_rows:,}")
