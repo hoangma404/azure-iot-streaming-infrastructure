@@ -18,6 +18,7 @@ spec:
           labels:
             app: spark-lakehouse-maintenance
         spec:
+          enableServiceLinks: false
           restartPolicy: Never
           nodeSelector:
             workload: spark

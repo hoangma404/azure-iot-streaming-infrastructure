@@ -39,6 +39,7 @@ spec:
       labels:
         app: spark-driver
     spec:
+      enableServiceLinks: false
       nodeSelector:
         workload: spark
       tolerations:

@@ -39,6 +39,7 @@ spec:
       labels:
         app: spark-master
     spec:
+      enableServiceLinks: false
       nodeSelector:
         workload: spark
       tolerations:

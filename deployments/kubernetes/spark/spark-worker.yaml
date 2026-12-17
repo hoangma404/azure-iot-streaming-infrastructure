@@ -20,6 +20,7 @@ spec:
       labels:
         app: spark-worker
     spec:
+      enableServiceLinks: false
       nodeSelector:
         workload: spark
       tolerations:
