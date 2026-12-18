@@ -63,3 +63,4 @@ README.backup.md
 scripts/cluster-nodes.json
 deployments/k3s/wireguard-fallback/wg0*.conf
 deployments/k3s/wireguard-fallback/*.key
+benchmark-results/
