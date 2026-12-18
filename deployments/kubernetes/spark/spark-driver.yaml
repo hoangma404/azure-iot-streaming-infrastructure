@@ -78,7 +78,7 @@ spec:
             - name: KAFKA_STARTING_OFFSETS
               value: "earliest"
             - name: PROCESS_INTERVAL
-              value: "10"
+              value: "15"
             - name: MAX_OFFSETS_PER_TRIGGER
               value: "300000"
             - name: TEMPERATURE_ALERT_THRESHOLD

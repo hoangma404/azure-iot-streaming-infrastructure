@@ -18,11 +18,11 @@ Tài liệu này mô tả thiết kế và hiện thực tầng xử lý phân t
 
 ## 2. Luồng xử lý 1-Pass `foreachBatch`
 
-Trong mỗi chu kỳ kích hoạt (`PROCESS_INTERVAL=10` giây, `maxOffsetsPerTrigger=300000`), Spark đọc dữ liệu mới từ Kafka **một lần duy nhất**, persist vào bộ nhớ/đĩa Executor (`MEMORY_AND_DISK`), rồi ghi đồng thời cả 3 tầng Medallion trước khi `unpersist()` để giải phóng RAM.
+Trong mỗi chu kỳ kích hoạt (`PROCESS_INTERVAL=15` giây, `maxOffsetsPerTrigger=300000`), Spark đọc dữ liệu mới từ Kafka **một lần duy nhất**, persist vào bộ nhớ/đĩa Executor (`MEMORY_AND_DISK`), rồi ghi đồng thời cả 3 tầng Medallion trước khi `unpersist()` để giải phóng RAM.
 
 ```mermaid
 flowchart LR
-    KAFKA[("Kafka · iot-sensor-data<br/>12 Partitions")] -->|"Structured Streaming<br/>Trigger 10s · maxOffsets=300k"| STAGE["raw_stage_df<br/>(persisted)"]
+    KAFKA[("Kafka · iot-sensor-data<br/>12 Partitions")] -->|"Structured Streaming<br/>Trigger 15s · maxOffsets=300k"| STAGE["raw_stage_df<br/>(persisted)"]
 
     STAGE --> BRONZE[("Bronze Delta<br/>bronze/iot_raw<br/>partition: ingest_date")]
     STAGE --> SPLIT{"Parse JSON & Kiểm tra<br/>Schema + Ngưỡng hợp lệ"}
