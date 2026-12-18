@@ -1,0 +1,502 @@
+\section{Giới thiệu}
+
+\subsection{Bối cảnh và mục tiêu}
+Các hệ thống IoT trong công nghiệp và đô thị thông minh liên tục sinh ra lượng lớn dữ liệu cảm biến (nhiệt độ, độ ẩm, độ rung, \ldots). Dữ liệu này có ba đặc điểm: \textit{tốc độ cao}, \textit{liên tục} và \textit{cần phát hiện bất thường kịp thời}. Bài toán đặt ra là xây dựng nền tảng thu thập, lưu trữ và phân tích dữ liệu theo hướng \textit{streaming} trên hạ tầng đám mây.
+
+Đề tài xây dựng nền tảng \textbf{Azure IoT Streaming Platform} với các mục tiêu:
+\begin{itemize}
+    \item Thu thập dữ liệu cảm biến \textbf{gần thời gian thực} bằng \textbf{MQTT} và \textbf{Apache Kafka}.
+    \item Lưu trữ dữ liệu thô lâu dài trên object storage theo mô hình \textbf{Data Lake}.
+    \item Phân tích bằng \textbf{Apache Spark (PySpark)}: làm sạch, tổng hợp theo thiết bị, phát hiện bất thường.
+    \item Triển khai \textbf{có kiểm soát và bán tự động}: \textbf{Terraform} (hạ tầng, apply thủ công sau khi rà soát plan), \textbf{Kubernetes/K3s} (ứng dụng), \textbf{GitHub Actions} (CI tự động, CD kích hoạt thủ công kèm rollback).
+\end{itemize}
+
+\subsection{Phạm vi}
+Hệ thống mô phỏng 100 cảm biến, mỗi cảm biến gửi một bản ghi mỗi 2 giây (50 bản ghi/giây, khoảng 4{,}32 triệu bản ghi/ngày). Khoảng 4\% bản ghi được chủ động chèn giá trị bất thường để minh họa cơ chế cảnh báo. Đây là hệ thống minh họa pipeline đầu cuối, xử lý theo mô hình micro-batch tăng dần và không hướng tới sẵn sàng cao (HA).
+
+\section{Cơ sở lý thuyết}
+
+\subsection{Streaming: MQTT và Kafka}
+\begin{itemize}
+    \item MQTT là giao thức nhắn tin publish/subscribe nhẹ, phù hợp thiết bị IoT có tài nguyên hạn chế và mạng không ổn định. Thiết bị gửi thông điệp lên một \textit{topic}, broker phân phối đến subscriber. MQTT có ba mức QoS (0, 1, 2); đề tài dùng \textbf{QoS 1} (at-least-once).
+    \item Apache Kafka là nền tảng event streaming phân tán, lưu thông điệp dưới dạng \textit{log} bất biến chia theo \textit{partition}; nhiều consumer group đọc độc lập và có thể \textit{replay} theo offset. Kafka đóng vai trò bộ đệm tách rời nguồn phát và nơi tiêu thụ.
+    \item MQTT tối ưu cho phía thiết bị, Kafka tối ưu cho phía xử lý (backend), nên cần một thành phần \textit{bridge} nối hai hệ thống.
+\end{itemize}
+
+\subsection{Phân tích: Apache Spark}
+Apache Spark là engine xử lý dữ liệu phân tán trong bộ nhớ, cung cấp DataFrame API và Spark SQL, hỗ trợ \textit{batch} và \textit{Structured Streaming}. Đề tài dùng \textbf{PySpark} theo mô hình \textbf{micro-batch tự điều khiển}: định kỳ phát hiện dữ liệu mới và xử lý mỗi lô bằng DataFrame API.
+
+\subsection{Lưu trữ: HDFS, MinIO và Azure Blob Storage}
+\begin{table}[H]
+\centering
+\caption{So sánh các lựa chọn lưu trữ cho Data Lake}
+\label{tab:storage-compare}
+\small
+\begin{tabular}{p{2.6cm} p{3.6cm} p{3.6cm} p{3.6cm}}
+\toprule
+\textbf{Tiêu chí} & \textbf{HDFS} & \textbf{MinIO} & \textbf{Azure Blob Storage} \\
+\midrule
+Mô hình & File system phân tán theo block & Object storage tương thích S3, tự vận hành & Object storage dạng dịch vụ quản lý \\
+Vận hành & Quản lý NameNode, DataNode & Tự triển khai và bảo trì cluster & Không cần quản lý hạ tầng lưu trữ \\
+Data locality & Có & Không & Không \\
+Xác thực & Kerberos & Access key / IAM nội bộ & Microsoft Entra ID, Managed Identity \\
+Phù hợp & Cụm Hadoop tại chỗ & Data Lake tự quản lý & Hệ thống chạy trên Azure \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Đề tài chọn \textbf{Azure Blob Storage} vì hệ thống chạy trên Azure: không phải tự vận hành cụm lưu trữ, có nhân bản LRS, hỗ trợ versioning và soft delete, và xác thực không mật khẩu bằng Managed Identity. Về bản chất Blob Storage cùng loại với MinIO (object storage), nên kiến trúc Data Lake vẫn tương đương; thay bằng MinIO chỉ cần đổi lớp truy cập lưu trữ.
+
+\subsection{Các kiến trúc dữ liệu}
+\begin{itemize}
+    \item \textbf{Data Lake + Data Warehouse:} Data Lake lưu dữ liệu thô, chi phí thấp (schema-on-read); Data Warehouse lưu dữ liệu có cấu trúc để truy vấn phân tích (schema-on-write).
+    \item \textbf{Lambda:} \textit{batch layer} (chính xác, toàn bộ lịch sử) + \textit{speed layer} (độ trễ thấp) + \textit{serving layer} hợp nhất. Nhược điểm: duy trì hai đường mã.
+    \item \textbf{Kappa:} chỉ một đường xử lý stream; cần tính lại thì phát lại log bất biến.
+    \item \textbf{Lakehouse (Delta Lake):} thêm lớp bảng giao dịch ACID, schema enforcement, time travel trên nền object storage.
+    \item \textbf{Data Mesh:} mô hình \textit{tổ chức} dữ liệu phi tập trung theo domain, coi dữ liệu là sản phẩm.
+\end{itemize}
+
+\section{Kiến trúc hệ thống}
+
+\subsection{Tổng quan}
+Hệ thống gồm bốn khối: (1) máy Windows chạy bộ sinh dữ liệu, (2) \textbf{Main VM} chạy pipeline thu nhận và dashboard, (3) \textbf{Spark VM} chạy bộ xử lý, (4) \textbf{Azure Blob Storage} làm Data Lake. Hai VM là hai cụm \textbf{K3s độc lập}, mỗi cụm có namespace \texttt{iot-streaming} riêng. Việc tách hai VM giúp tải \textit{thu nhận} và tải \textit{xử lý} không tranh chấp tài nguyên.
+
+\begin{figure}[!htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  >={Stealth[length=2mm]},
+  box/.style={draw, rounded corners=2pt, minimum width=2.9cm, minimum height=1cm, align=center, font=\scriptsize, fill=white},
+  store/.style={box, fill=blue!8},
+  grp/.style={draw, dashed, rounded corners=4pt, inner sep=0.3cm},
+  gl/.style={font=\scriptsize\bfseries, inner sep=2pt},
+  lb/.style={font=\tiny, inner sep=1.5pt, align=center}
+]
+% Nodes
+\node[box] (gen)    at (-1.6,0)    {Sensor Generator\\(Python)};
+\node[box] (mosq)   at (4.6,0)     {Mosquitto\\MQTT broker};
+\node[box] (bridge) at (9.2,0)     {MQTT--Kafka\\Bridge};
+\node[box] (kafka)  at (13.8,0)    {Apache Kafka\\1 broker, 3 partition};
+\node[box] (dash)   at (4.6,-2.8)  {Streamlit\\Dashboard};
+\node[box] (cons)   at (13.8,-2.8) {Storage\\Consumer};
+\node[store] (proc) at (4.6,-5.8)  {\texttt{iot-processed}\\(summary, state)};
+\node[store] (anom) at (9.2,-5.8)  {\texttt{iot-anomalies}\\(bản ghi bất thường)};
+\node[store] (raw)  at (13.8,-5.8) {\texttt{iot-raw}\\(JSONL)};
+\node[box] (spark)  at (9.2,-8.6)  {Spark Processor\\(PySpark, micro-batch)};
+% Groups
+\node[grp, fit=(gen)] (win) {};
+\node[grp, fit=(mosq)(bridge)(kafka)(dash)(cons)] (main) {};
+\node[grp, fit=(proc)(anom)(raw)] (blob) {};
+\node[grp, fit=(spark)] (svm) {};
+\node[gl, anchor=south] at (win.north) {Máy Windows};
+\node[gl, anchor=south] at (main.north) {Main VM (K3s)};
+\node[gl, anchor=south] at (blob.north) {Azure Blob Storage};
+\node[gl, anchor=north] at (svm.south) {Spark VM (K3s)};
+% Flows
+\draw[->, thick] (gen) -- node[lb, above] {MQTT/TLS\\NodePort 31884} (mosq);
+\draw[->, thick] (mosq) -- node[lb, above] {subscribe\\(QoS 1)} (bridge);
+\draw[->, thick] (bridge) -- node[lb, above] {produce} (kafka);
+\draw[->, thick] (kafka) -- node[lb, right] {consume} (cons);
+\draw[->, thick] (cons) -- node[lb, right] {ghi lô JSONL} (raw);
+\draw[->, thick] (raw.south) |- node[lb, above, pos=0.75] {đọc tệp mới} (spark.east);
+\draw[->, thick] (spark.north) -- node[lb, right] {ghi} (anom.south);
+\draw[->, thick] (spark.west) -| node[lb, above, pos=0.27] {ghi summary, state} (proc.south);
+\draw[->, thick] (proc.north) -- node[lb, right] {đọc \texttt{summary.json}} (dash.south);
+\end{tikzpicture}}
+\caption{Kiến trúc tổng thể của hệ thống}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Luồng dữ liệu}
+\begin{enumerate}
+    \item \textbf{Sinh dữ liệu:} generator trên Windows publish lên topic \texttt{iot/sensors/data} qua \textbf{MQTT over TLS} (NodePort 31884).
+    \item \textbf{Tiếp nhận:} Mosquitto xác thực và phân quyền; \texttt{mqtt-bridge} subscribe qua listener nội bộ và chuyển sang Kafka topic \texttt{iot-sensor-data}.
+    \item \textbf{Đệm:} Kafka (1 broker, 3 partition) lưu sự kiện dạng log.
+    \item \textbf{Lưu thô (Bronze):} \texttt{storage-consumer} gom lô, ghi JSONL vào container \texttt{iot-raw}.
+    \item \textbf{Phân tích:} \texttt{spark-processor} định kỳ phát hiện tệp mới, làm sạch, tổng hợp, phát hiện bất thường.
+    \item \textbf{Phục vụ:} kết quả ghi vào \texttt{iot-processed} và \texttt{iot-anomalies}; \texttt{dashboard} đọc và hiển thị.
+\end{enumerate}
+
+\subsection{Hạ tầng triển khai}
+\begin{table}[H]
+\centering
+\caption{Cấu hình hai máy ảo trên Azure}
+\label{tab:vm}
+\small
+\begin{tabular}{p{3.2cm} p{5.6cm} p{5.6cm}}
+\toprule
+\textbf{Thuộc tính} & \textbf{Main VM} & \textbf{Spark VM} \\
+\midrule
+Kích thước & Standard\_B2as\_v2 (2 vCPU, 8 GiB) & Standard\_B4as\_v2 (4 vCPU, 16 GiB) \\
+Hệ điều hành & Ubuntu 22.04 & Ubuntu 22.04 \\
+Nền tảng & K3s, namespace \texttt{iot-streaming} & K3s, namespace \texttt{iot-streaming} \\
+Workload & Mosquitto, MQTT bridge, Kafka, Storage consumer, Dashboard & Spark processor \\
+Danh tính & System-assigned Managed Identity & System-assigned Managed Identity \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Hai máy cùng nằm trong một Virtual Network (\texttt{10.0.0.0/16}, subnet \texttt{10.0.0.0/24}). Toàn bộ hạ tầng Azure (Resource Group, mạng, NSG, IP công cộng, VM, Storage Account, RBAC) được khai báo bằng \textbf{Terraform}. Trạng thái Terraform lưu tại \textbf{remote backend} trên Storage Account (container \texttt{terraform-state}), xác thực bằng Microsoft Entra ID thay vì khóa tài khoản. Quy trình thay đổi hạ tầng là \texttt{terraform plan} $\rightarrow$ rà soát $\rightarrow$ \texttt{apply} thủ công; CI/CD không tự chạy \texttt{apply}.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.9\textwidth]{image/Mục 3.3.jpg}
+\caption{Tài nguyên Azure được tạo bằng Terraform}
+\label{fig:azure-resources}
+\end{figure}
+
+Trong danh sách tài nguyên có \texttt{iot-hub-streaming-v1} (Azure IoT Hub). Đây là phần còn lại của hướng thiết kế trước, được giữ trong mã Terraform dưới dạng \textit{legacy} và \textbf{không} nằm trong luồng dữ liệu hiện tại.
+
+\section{Triển khai chi tiết}
+
+\subsection{Sinh dữ liệu và MQTT broker}
+\texttt{data\_generator.py} tạo 100 thiết bị \texttt{sensor\_001}--\texttt{sensor\_100}; mỗi bản ghi là JSON gồm \texttt{device\_id}, \texttt{timestamp} (UTC, ISO-8601), \texttt{temperature}, \texttt{humidity}, \texttt{vibration}. Generator chạy trên máy Windows (không chạy trong VM hay Kubernetes) và kết nối tới broker qua TLS: khi \texttt{MQTT\_USE\_TLS=true} chương trình bắt buộc có chứng chỉ CA và yêu cầu xác minh chứng chỉ máy chủ (\texttt{CERT\_REQUIRED}).
+
+\begin{table}[H]
+\centering
+\caption{Miền giá trị dữ liệu mô phỏng}
+\label{tab:data-range}
+\small
+\begin{tabular}{p{3cm} p{4.2cm} p{4.8cm}}
+\toprule
+\textbf{Trường} & \textbf{Giá trị bình thường} & \textbf{Bất thường (xác suất 4\%)} \\
+\midrule
+\texttt{temperature} & 20--34 & 42--55 \\
+\texttt{humidity} & 35--85 & (giữ nguyên) \\
+\texttt{vibration} & 0{,}01--0{,}8 & 1{,}2--2{,}0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Vì miền bình thường nằm hoàn toàn dưới ngưỡng cảnh báo (nhiệt độ 40, độ rung 1{,}0), tỷ lệ bất thường kỳ vọng xấp xỉ 4\%, cho phép đối chiếu với kết quả Spark phát hiện.
+
+\textbf{Mosquitto} chạy trong K3s với \texttt{allow\_anonymous false}, xác thực bằng \texttt{password\_file} và phân quyền bằng \texttt{acl\_file} theo nguyên tắc tối thiểu: người dùng \texttt{iot-device} chỉ \textit{ghi}, \texttt{mqtt-bridge} chỉ \textit{đọc} topic \texttt{iot/sensors/data}. Broker có hai listener: cổng 1883 (nội bộ cụm, cho bridge) và cổng 8883 dùng \textbf{TLS 1.2} (ngoại vi, NodePort 31884). Mật khẩu và chứng chỉ được cấp qua Kubernetes Secret \texttt{mosquitto-runtime}, không nằm trong repository.
+
+\subsection{MQTT--Kafka Bridge}
+\texttt{mqtt\_to\_kafka.py} subscribe topic với QoS 1, kiểm tra thông điệp là JSON hợp lệ rồi \texttt{produce} sang Kafka bằng \texttt{confluent-kafka}. Thông điệp không hợp lệ bị ghi log và bỏ qua. Bridge có vòng lặp thử kết nối lại khi broker chưa sẵn sàng. Thông tin đăng nhập MQTT lấy từ Secret \texttt{mqtt-bridge-credentials}.
+
+\subsection{Kafka trên K3s}
+Kafka chạy dạng \textbf{StatefulSet} (image \texttt{apache/kafka:4.0.0}, chế độ KRaft: một node đảm nhiệm cả broker và controller, không cần ZooKeeper).
+
+\begin{table}[H]
+\centering
+\caption{Cấu hình Kafka}
+\label{tab:kafka}
+\small
+\begin{tabular}{p{5cm} p{8.6cm}}
+\toprule
+\textbf{Thuộc tính} & \textbf{Giá trị} \\
+\midrule
+Số broker / replica & 1 / 1 (không có HA) \\
+Số partition mặc định & 3 \\
+Replication factor (offsets, transaction log) & 1 \\
+Lưu trữ & PVC 5 GiB, \texttt{local-path} \\
+Tài nguyên & Request 250m CPU, 512 MiB; limit 1 CPU, 1536 MiB \\
+Listener & PLAINTEXT cổng 9092 (nội bộ cụm), controller cổng 9093 \\
+Health check & TCP probe: startup, readiness, liveness \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Ba partition cho phép mở rộng số consumer cùng group về sau. Bridge không đặt key cho thông điệp nên Kafka phân phối giữa các partition, do đó không bảo đảm thứ tự toàn cục; điều này không ảnh hưởng vì Spark xử lý theo \texttt{event\_time} trong dữ liệu chứ không theo thứ tự đến.
+
+\subsection{Kafka to Data Lake (Storage Consumer)}
+\texttt{kafka\_to\_azure.py} là thành phần được thiết kế kỹ nhất về độ tin cậy. Consumer thuộc group \texttt{azure-storage-group}, tắt auto-commit và auto-offset-store, gom thông điệp thành lô (tối đa 250 bản ghi hoặc 5 giây) rồi ghi lên \texttt{iot-raw}. Thiết kế gồm các cơ chế sau:
+
+\begin{itemize}
+    \item \textbf{Đóng băng lô (freeze batch):} khi đủ điều kiện, lô được chốt thành một đối tượng \textit{pending} gồm nội dung, giá trị băm SHA-256 và offset cuối của từng partition. Lô mới không được tạo khi lô cũ chưa hoàn tất.
+    \item \textbf{Ghi trước, commit sau:} upload blob thành công rồi mới commit offset (\texttt{offset + 1} cho từng partition) và kiểm tra kết quả commit. Nếu lỗi giữa chừng, Kafka giao lại thông điệp, không mất dữ liệu.
+    \item \textbf{Upload idempotent:} blob ghi với \texttt{overwrite=False}. Nếu blob đã tồn tại (do lần thử trước thành công nhưng chưa kịp ghi nhận), consumer tải về và so sánh SHA-256; trùng khớp thì coi như đã ghi thành công.
+    \item \textbf{Retry và backpressure:} thử lại tối đa 3 lần với backoff lũy thừa; trong lúc có lô đang chờ, consumer \textbf{tạm dừng (pause)} các partition được gán để không phình bộ đệm, rồi resume khi xong.
+    \item \textbf{Tắt êm (graceful shutdown):} bắt tín hiệu SIGTERM/SIGINT, cố gắng flush lô cuối trong tối đa 25 giây; nếu không kịp thì để offset chưa commit cho lần chạy sau.
+    \item \textbf{Thông điệp hỏng:} bị loại bỏ có chủ đích và ghi log; offset vẫn được commit để không kẹt vòng lặp.
+    \item \textbf{Tên blob duy nhất:} \texttt{raw/YYYYMMDD/HHMMSS\_<run\_id>\_<seq>.jsonl}, trong đó \texttt{run\_id} là mã ngẫu nhiên mỗi lần khởi động, tránh ghi đè giữa các lần chạy.
+\end{itemize}
+
+\begin{lstlisting}[language=Python, basicstyle=\ttfamily\footnotesize, breaklines=true]
+blob.upload_blob(payload, overwrite=False, ...)       # ghi truoc
+consumer.commit(offsets=pending_batch["offsets"],     # commit sau
+                asynchronous=False)
+\end{lstlisting}
+
+Ngữ nghĩa giao nhận từ Kafka đến Data Lake là \textbf{at-least-once}, không phải exactly-once: nếu upload thành công nhưng commit offset thất bại và tiến trình khởi động lại, các bản ghi có thể được ghi lại vào blob mới (do \texttt{run\_id} mới) và Spark hiện chưa khử trùng lặp. Ngoài ra, đoạn MQTT $\rightarrow$ Kafka trong bridge chưa có cơ chế bảo đảm giao nhận tương đương.
+
+\subsection{Tổ chức Data Lake}
+Storage Account \texttt{stiotstreaming2026} (LRS, TLS 1.2, không cho truy cập công khai) có ba container dữ liệu riêng tư (ngoài ra còn container hệ thống \texttt{\$logs} do Azure tạo và container \texttt{terraform-state} lưu trạng thái Terraform), và bật \textbf{blob versioning} cùng \textbf{soft delete 7 ngày} (cho blob và container) để phòng xóa hoặc ghi đè nhầm.
+
+\begin{table}[H]
+\centering
+\caption{Các vùng dữ liệu trong Data Lake}
+\label{tab:zones}
+\small
+\begin{tabular}{p{2.8cm} p{3.4cm} p{4.4cm} p{3.2cm}}
+\toprule
+\textbf{Container} & \textbf{Vai trò} & \textbf{Nội dung} & \textbf{Tương ứng} \\
+\midrule
+\texttt{iot-raw} & Dữ liệu thô, chỉ ghi thêm (append-only) & JSONL nguyên bản từ Kafka & Bronze \\
+\texttt{iot-anomalies} & Bản ghi bất thường & Bản ghi vượt ngưỡng, kèm \texttt{anomaly\_reasons}, \texttt{source\_blob} & Dữ liệu dẫn xuất \\
+\texttt{iot-processed} & Vùng phục vụ & \texttt{latest/summary.json}, \texttt{state/spark\_state.json} & Gold (tổng hợp) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.85\textwidth]{image/Mục 4.5.jpg}
+\caption{Các container trên Storage Account: ba container dữ liệu, \texttt{\$logs} và \texttt{terraform-state}}
+\label{fig:containers}
+\end{figure}
+
+\subsection{Xử lý bằng Spark}
+\texttt{spark\_processor.py} chạy trên Spark VM (PySpark 3.5.5, chế độ \texttt{local[*]}), triển khai thành Deployment K3s với request 1 CPU/2 GiB và limit 3 CPU/10 GiB. Chu kỳ xử lý trong manifest Kubernetes là \textbf{10 giây}.
+
+\subsubsection{Bước 1 --- Phát hiện dữ liệu mới (xử lý tăng dần).}
+Tên blob raw bắt đầu bằng mốc thời gian nên thứ tự từ điển trùng thứ tự thời gian. Processor liệt kê các blob có tên lớn hơn \texttt{last\_blob\_name} trong checkpoint và chỉ tải các tệp mới, tránh quét lại lịch sử ở mỗi chu kỳ.
+
+\subsubsection{Bước 2 --- Làm sạch dữ liệu.}
+Spark đọc JSONL, ép kiểu và loại bản ghi không hợp lệ:
+\begin{lstlisting}[language=Python, basicstyle=\ttfamily\footnotesize, breaklines=true]
+.filter(F.col("device_id").isNotNull() & (F.col("device_id") != ""))
+.filter(F.col("temperature").isNotNull())
+.filter(F.col("humidity").between(0, 100))
+.filter(F.col("vibration").isNotNull() & (F.col("vibration") >= 0))
+.filter(F.col("event_time").isNotNull())
+\end{lstlisting}
+Số bản ghi bị loại dùng để tính \textit{chất lượng dữ liệu} (\%).
+
+\subsubsection{Bước 3 --- Tổng hợp theo thiết bị.}
+\texttt{groupBy("device\_id")} với \texttt{count, sum, min, max} và đếm số bản ghi vượt ngưỡng. Lần đo mới nhất của mỗi thiết bị lấy bằng \textbf{window function}:
+\begin{lstlisting}[language=Python, basicstyle=\ttfamily\footnotesize, breaklines=true]
+F.row_number().over(
+    Window.partitionBy("device_id").orderBy(F.col("event_time").desc()))
+\end{lstlisting}
+
+\subsubsection{Bước 4 --- Gộp vào trạng thái tích lũy.}
+Kết quả mỗi lô rất nhỏ (tối đa 100 dòng, mỗi dòng một thiết bị) nên được gộp vào trạng thái tích lũy. Trung bình được tính từ \textit{tổng} và \textit{số lượng} (không cộng dồn giá trị trung bình đã làm tròn) để bảo đảm chính xác. Trạng thái và checkpoint lưu tại \texttt{state/spark\_state.json}, chỉ cập nhật \textbf{sau khi} cả lô xử lý xong.
+
+\subsubsection{Bước 5 --- Phát hiện bất thường.}
+Bản ghi bất thường khi $\text{temperature} \ge 40$ hoặc $\text{vibration} \ge 1{,}0$. Chúng được lưu sang \texttt{iot-anomalies} với cùng tên blob nguồn nên thao tác ghi \textit{idempotent}. Một thiết bị được coi là \textit{đang cảnh báo} khi còn hoạt động (có dữ liệu trong cửa sổ 5 phút) và lần đo mới nhất vượt ngưỡng.
+
+\subsubsection{Bước 6 --- Xuất kết quả và chỉ số hệ thống.}
+Processor ghi \texttt{latest/summary.json} gồm thống kê từng thiết bị và các chỉ số vận hành:
+
+\begin{table}[H]
+\centering
+\caption{Các chỉ số vận hành do Spark xuất ra}
+\label{tab:metrics}
+\small
+\begin{tabular}{p{4.6cm} p{9.4cm}}
+\toprule
+\textbf{Chỉ số} & \textbf{Ý nghĩa} \\
+\midrule
+\texttt{batch\_duration\_sec} & Thời gian xử lý một lô; mục tiêu nhỏ hơn chu kỳ xử lý \\
+\texttt{throughput\_records\_per\_sec} & Số bản ghi hợp lệ xử lý mỗi giây trong lô \\
+\texttt{data\_freshness\_lag\_sec} & Khoảng cách giữa hiện tại và sự kiện mới nhất \\
+\texttt{data\_quality\_percent} & Tỷ lệ bản ghi hợp lệ trên tổng bản ghi \\
+\texttt{active\_devices} / \texttt{inactive\_devices} & Số thiết bị còn/không gửi dữ liệu trong 5 phút \\
+\texttt{anomaly\_rate\_percent} & Tỷ lệ bản ghi bất thường \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Việc ghi state và ghi summary là hai thao tác upload riêng, không nằm trong một giao dịch; nếu lỗi xảy ra giữa hai lần ghi, state có thể tiến trước summary. Đây là hạn chế cố hữu của việc tự quản lý checkpoint bằng tệp JSON (xem mục~\ref{sec:future}).
+
+\subsection{Dashboard giám sát}
+Dashboard viết bằng \textbf{Streamlit} và \textbf{Plotly}, chạy trên Main VM (Service NodePort 32006, container port 8501), tự làm mới mỗi 5 giây và có readiness/liveness probe qua endpoint \texttt{/\_stcore/health}. Dashboard chỉ đọc \texttt{latest/summary.json}, không truy cập dữ liệu thô nên tách biệt tầng phục vụ khỏi tầng lưu trữ. Giao diện gồm: (i) chỉ số hiệu năng pipeline, (ii) giám sát nghiệp vụ IoT (kể cả số thiết bị đang hoạt động), (iii) thống kê và biểu đồ theo cảm biến, (iv) danh sách cảnh báo đang hoạt động. Thông báo lỗi và log của dashboard được \textbf{che (redact)} URL, khóa và token trước khi hiển thị, tránh lộ thông tin nhạy cảm.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{image/dashboard1.jpg}
+\caption{Dashboard: biểu đồ nhiệt độ và độ ẩm trung bình theo cảm biến}
+\label{fig:dashboard-charts}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{image/dashboard3.jpg}
+\caption{Dashboard: bảng thống kê dữ liệu theo thiết bị}
+\label{fig:dashboard-table}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{image/dashboard2.jpg}
+\caption{Dashboard: phân tích cảnh báo (số bản ghi bất thường, thiết bị đang cảnh báo)}
+\label{fig:dashboard-alerts}
+\end{figure}
+
+\subsection{Triển khai trên Kubernetes (K3s)}
+Các manifest được quản lý trong thư mục \texttt{deployments/kubernetes}, chia theo thành phần. Mỗi cụm tạo namespace \texttt{iot-streaming} riêng và chỉ áp dụng manifest tương ứng với VM đó.
+
+\begin{table}[H]
+\centering
+\caption{Tài nguyên khai báo cho từng workload}
+\label{tab:k8s}
+\small
+\begin{tabular}{p{2.8cm} p{2.4cm} p{2.6cm} p{2.6cm} p{3cm}}
+\toprule
+\textbf{Workload} & \textbf{Loại} & \textbf{Request (CPU/RAM)} & \textbf{Limit (CPU/RAM)} & \textbf{Ghi chú} \\
+\midrule
+Kafka & StatefulSet & 250m / 512Mi & 1 / 1536Mi & PVC 5 GiB \\
+Mosquitto & Deployment (Recreate) & --- & --- & PVC 1 GiB, Secret TLS \\
+MQTT bridge & Deployment & 100m / 128Mi & 500m / 512Mi & 1 replica \\
+Storage consumer & Deployment (Recreate) & 100m / 128Mi & 500m / 512Mi & 1 replica \\
+Dashboard & Deployment + NodePort & 100m / 256Mi & 500m / 1Gi & Có probe HTTP \\
+Spark processor & Deployment & 1 / 2Gi & 3 / 10Gi & Chu kỳ 10 giây \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Chiến lược \textit{Recreate} cho Mosquitto và Storage consumer bảo đảm chỉ một bản chạy tại một thời điểm (tránh hai instance cùng dùng chung PVC hoặc cùng consumer group trong lúc cập nhật). Cấu hình nhạy cảm (mật khẩu MQTT, chứng chỉ TLS, thông tin kéo image) đều lấy từ Kubernetes Secret được cấp ngoài repository. Docker Compose vẫn được giữ làm phương án thay thế/tham khảo, không phải cách triển khai hiện tại.
+
+\subsection{CI/CD với GitHub Actions}
+\begin{itemize}
+    \item \textbf{CI} chạy khi push hoặc pull request vào \texttt{main}: (i) kiểm tra Terraform (\texttt{fmt}, \texttt{init -backend=false}, \texttt{validate}); (ii) kiểm tra cú pháp Python cho các service; (iii) build Docker image cho năm service. Chỉ khi push lên \texttt{main}, image mới được publish lên \textbf{GHCR} với hai tag \texttt{latest} và \texttt{sha-<commit>}.
+    \item \textbf{CD} chạy \textit{thủ công} (\texttt{workflow\_dispatch}), người vận hành chọn target (\texttt{main} hoặc \texttt{spark}) và tag image; chỉ chạy từ nhánh \texttt{main}. Target \texttt{main} cập nhật bridge, consumer, dashboard; target \texttt{spark} cập nhật Spark processor.
+    \item \textbf{Quy trình CD:} kiểm tra tag và khả năng đọc image trên GHCR $\rightarrow$ kiểm tra secrets và kết nối SSH (host key được pin) $\rightarrow$ kiểm tra namespace, Secret, Deployment trên VM $\rightarrow$ lưu image hiện tại $\rightarrow$ cập nhật bằng \textit{strategic merge patch} $\rightarrow$ chờ rollout tối đa 180 giây. Nếu thất bại, workflow \textbf{tự động rollback} về image cũ theo thứ tự ngược lại.
+    \item \textbf{Giới hạn có chủ đích:} CI/CD không chạy \texttt{terraform apply}, không cập nhật Kafka và Mosquitto; việc thay đổi hạ tầng luôn qua bước rà soát plan thủ công.
+\end{itemize}
+
+\subsection{Bảo mật}
+\begin{itemize}
+    \item \textbf{Xác thực không mật khẩu:} cả hai VM dùng Managed Identity với vai trò \textit{Storage Blob Data Contributor}; ứng dụng dùng \texttt{DefaultAzureCredential}. Storage Account \textbf{tắt Shared Key} nên không có khóa tài khoản để rò rỉ. Terraform backend cũng xác thực bằng Entra ID.
+    \item \textbf{Mạng:} NSG chỉ cho phép SSH, MQTT, MQTT-TLS và dashboard từ một địa chỉ IP /32 được chỉ định; script \texttt{update-my-ip.ps1} cập nhật IP và tạo plan để rà soát.
+    \item \textbf{MQTT:} xác thực người dùng, ACL theo topic, TLS 1.2 cho cổng ngoại vi; generator xác minh chứng chỉ máy chủ.
+    \item \textbf{Bảo vệ dữ liệu:} versioning và soft delete 7 ngày trên Blob Storage.
+    \item \textbf{Quản lý bí mật:} mật khẩu, chứng chỉ, kubeconfig, Terraform state và \texttt{.env} thật bị loại khỏi Git; secrets chạy thật cấp qua Kubernetes Secret và GitHub Actions Secrets.
+\end{itemize}
+
+\section{Đánh giá và định vị kiến trúc}
+
+\subsection{Cấu hình vận hành}
+\begin{table}[H]
+\centering
+\caption{Tham số vận hành hiện tại}
+\label{tab:config}
+\small
+\begin{tabular}{p{6.2cm} p{3cm}}
+\toprule
+\textbf{Tham số} & \textbf{Giá trị} \\
+\midrule
+Số cảm biến mô phỏng & 100 \\
+Chu kỳ gửi dữ liệu & 2 giây \\
+Kích thước lô / chu kỳ flush của consumer & 250 bản ghi / 5 giây \\
+Chu kỳ Spark (Kubernetes) & 10 giây \\
+Cửa sổ thiết bị hoạt động & 5 phút \\
+Ngưỡng nhiệt độ / độ rung & 40 / 1{,}0 \\
+Làm mới dashboard & 5 giây \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Với 50 bản ghi/giây và lô 250 bản ghi, consumer ghi khoảng một tệp mỗi 5 giây; mỗi chu kỳ 10 giây Spark xử lý trung bình khoảng 2 tệp (khoảng 500 bản ghi). Độ trễ từ lúc cảm biến phát đến lúc hiển thị xấp xỉ tổng: thời gian gom lô (tối đa 5 giây) + chu kỳ Spark (tối đa 10 giây) + thời gian xử lý lô + chu kỳ làm mới dashboard (5 giây), tức vào cỡ \textbf{vài chục giây} --- mức \textit{near real-time}.
+
+\subsection{Đối chiếu với các mô hình kiến trúc}
+\begin{table}[H]
+\centering
+\caption{Đối chiếu các kiến trúc dữ liệu với hệ thống}
+\label{tab:arch-compare}
+\small
+\begin{tabular}{p{2.4cm} p{4.6cm} p{3.0cm} p{3.8cm}}
+\toprule
+\textbf{Kiến trúc} & \textbf{Đặc điểm chính} & \textbf{Mức đáp ứng} & \textbf{Nhận xét} \\
+\midrule
+Data Lake & Lưu thô, chi phí thấp, schema-on-read & Có & Ba container theo vùng dữ liệu, có versioning \\
+Data Warehouse & Dữ liệu cấu trúc, truy vấn SQL & Chưa & \texttt{summary.json} là lớp phục vụ đơn giản \\
+Lambda & Hai đường: batch và speed & Không & Chỉ có một đường xử lý \\
+Kappa & Một đường stream, tính lại bằng replay log & Gần đúng & Một đường mã; replay từ vùng raw (xóa state là xử lý lại toàn bộ) \\
+Lakehouse (Delta) & Bảng ACID trên object storage & Chưa & Dữ liệu là JSON, chưa có giao dịch \\
+Data Mesh & Dữ liệu là sản phẩm theo domain & Chưa (mức ý tưởng) & Phù hợp khi có nhiều domain \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Kiến trúc hiện tại.} Hệ thống là một \textbf{Data Lake có phân vùng}, vận hành theo tư tưởng gần với \textbf{Kappa}: chỉ một đường xử lý, không duy trì song song batch layer và speed layer. Dữ liệu thô trong \texttt{iot-raw} được ghi một lần, chỉ thêm mới (append-only) và là nguồn sự thật; muốn tính lại chỉ cần xóa trạng thái để Spark xử lý lại các tệp raw. Khác Kappa thuần túy, nguồn replay là object storage chứ không phải Kafka.
+
+\subsubsection{Lý do chọn.} Quy mô vừa phải (50 bản ghi/giây) và yêu cầu near real-time ở mức vài chục giây khiến một đường xử lý đơn giản là đủ, tránh chi phí duy trì hai đường mã của Lambda. Tách ``thu nhận'' (Main VM) và ``xử lý'' (Spark VM) giúp hai tải không tranh chấp tài nguyên.
+
+\subsection{Ưu điểm}
+\begin{itemize}
+    \item Tách lớp rõ ràng: thiết bị $\rightarrow$ MQTT $\rightarrow$ Kafka $\rightarrow$ Data Lake $\rightarrow$ Spark $\rightarrow$ Dashboard; mỗi tầng thay thế độc lập.
+    \item Đường ghi vào Data Lake bền vững: ghi trước--commit sau, upload idempotent có kiểm tra SHA-256, retry, backpressure và tắt êm.
+    \item Xử lý tăng dần nên thời gian mỗi lô không tăng theo lượng dữ liệu lịch sử.
+    \item Quy trình vận hành hoàn chỉnh: hạ tầng bằng Terraform (remote state), ứng dụng bằng manifest Kubernetes, build và triển khai có kiểm soát qua CI/CD kèm rollback.
+    \item Bảo mật theo hướng không mật khẩu (Managed Identity, tắt Shared Key), TLS cho MQTT ngoại vi.
+\end{itemize}
+
+\subsection{Hạn chế và hướng phát triển}
+\label{sec:future}
+\begin{table}[H]
+\centering
+\caption{Hạn chế hiện tại và hướng cải tiến}
+\label{tab:future}
+\small
+\begin{tabular}{p{5.2cm} p{8.6cm}}
+\toprule
+\textbf{Hạn chế} & \textbf{Hướng cải tiến} \\
+\midrule
+Mỗi thành phần một replica, Kafka một broker (replication factor 1): không có HA & Tăng số broker và replication factor, nhiều replica cho các service stateless \\
+Spark chạy \texttt{local[*]} trên một máy & Chạy trên cụm Spark (standalone hoặc Kubernetes) khi tăng quy mô \\
+Dữ liệu JSON, không có giao dịch hay schema enforcement; chưa khử trùng lặp khi giao nhận at-least-once & Chuyển sang \textbf{Delta Lake} (ACID, MERGE khử trùng lặp, time travel) để thành \textbf{Lakehouse} \\
+Một domain dữ liệu duy nhất & Khi mở rộng, áp dụng \textbf{Data Mesh}: mỗi domain sở hữu data product có hợp đồng dữ liệu \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Kết luận}
+Đề tài đã xây dựng hoàn chỉnh một nền tảng IoT streaming trên Azure, bao phủ các thành phần cốt lõi: \textbf{streaming} (MQTT, Kafka), \textbf{phân tích} (PySpark) và \textbf{lưu trữ} (object storage theo mô hình Data Lake). Hệ thống thu nhận 50 bản ghi/giây từ 100 cảm biến qua kênh TLS, lưu dữ liệu thô với cơ chế ghi bền vững, xử lý tăng dần, phát hiện bất thường và hiển thị gần thời gian thực. Hạ tầng và ứng dụng được quản lý bằng Terraform, Kubernetes và CI/CD có rollback, bảo mật bằng Managed Identity và TLS.
+
+Về kiến trúc, hệ thống là Data Lake một đường xử lý, gần với tư tưởng Kappa. Các bước mở rộng tự nhiên là tăng độ sẵn sàng (nhiều broker, nhiều replica), áp dụng Delta Lake để trở thành Lakehouse, cân nhắc Structured Streaming khi cần độ trễ thấp hơn, và xem xét Data Mesh khi số lượng domain dữ liệu tăng lên.
+
+\newpage
+\addcontentsline{toc}{section}{Tài liệu tham khảo}
+\renewcommand{\refname}{Tài liệu tham khảo}
+
+\begin{thebibliography}{10}
+
+\bibitem{mqtt}
+OASIS, \textit{MQTT Version 5.0 Specification}.
+Truy cập tại:
+\url{https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html}
+
+\bibitem{kafka}
+Apache Software Foundation, \textit{Apache Kafka Documentation}.
+Truy cập tại:
+\url{https://kafka.apache.org/documentation/}
+
+\bibitem{spark}
+Apache Software Foundation, \textit{Apache Spark 3.5.5 Documentation}.
+Truy cập tại:
+\url{https://spark.apache.org/docs/3.5.5/}
+
+\bibitem{storage-tech}
+Apache Software Foundation, \textit{Hadoop HDFS Architecture}.
+Truy cập tại:
+\url{https://hadoop.apache.org/docs/r3.4.3/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html}
+
+MinIO, \textit{MinIO Object Storage - S3 API Compatibility}.
+Truy cập tại:
+\url{https://minio.community/community/minio-object-store/reference/s3-api-compatibility.html}
+
+\bibitem{azure-blob}
+Microsoft, \textit{Introduction to Azure Blob Storage}.
+Truy cập tại:
+\url{https://learn.microsoft.com/en-us/azure/storage/blobs/storage-blobs-introduction}
+
+
+\bibitem{k3s}
+SUSE, \textit{K3s Documentation}.
+Truy cập tại:
+\url{https://docs.k3s.io/}
+
+\bibitem{terraform}
+HashiCorp, \textit{Terraform AzureRM Backend Documentation}.
+Truy cập tại:
+\url{https://developer.hashicorp.com/terraform/language/backend/azurerm}
+
+\bibitem{github-actions}
+GitHub, \textit{GitHub Actions Documentation}.
+Truy cập tại:
+\url{https://docs.github.com/en/actions}
+
+\end{thebibliography}
