@@ -105,6 +105,7 @@ spec:
               exec spark-submit \
                 --master spark://spark-master.iot-streaming.svc.cluster.local:7077 \
                 --deploy-mode client \
+                --driver-memory 1200m \
                 --conf "spark.driver.host=${POD_IP}" \
                 --conf "spark.driver.bindAddress=0.0.0.0" \
                 --conf "spark.driver.port=7078" \
@@ -125,7 +126,7 @@ spec:
           resources:
             requests:
               cpu: "250m"
-              memory: "768Mi"
+              memory: "1Gi"
             limits:
               cpu: "1000m"
-              memory: "1536Mi"
+              memory: "2560Mi"
