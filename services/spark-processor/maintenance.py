@@ -44,6 +44,7 @@ def maintain_table(spark, name, path, zorder_col):
     removed = metrics_row[0]["numFilesRemoved"] if metrics_row else 0
 
     dt.vacuum(VACUUM_RETAIN_HOURS)
+    spark.catalog.clearCache()
     elapsed = time.monotonic() - started
 
     log(
@@ -59,6 +60,10 @@ def main():
 
     # Delta blocks VACUUM < 168h by default; disable the guard for 24h retention.
     spark.conf.set("spark.databricks.delta.retentionDurationCheck.enabled", "false")
+    # Avoid Spark's default 10,000-partition VACUUM discovery stage that causes OOMs.
+    vacuum_parallelism = os.getenv("SPARK_VACUUM_PARALLELISM", "8").strip()
+    spark.conf.set("spark.sql.sources.parallelPartitionDiscovery.parallelism", vacuum_parallelism)
+    spark.conf.set("spark.sql.adaptive.enabled", "true")
 
     log(
         f"Starting Delta maintenance: lakehouse={base_path} "

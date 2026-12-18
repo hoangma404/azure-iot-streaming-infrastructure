@@ -1,5 +1,6 @@
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from delta.tables import DeltaTable
@@ -65,8 +66,20 @@ def log(*parts):
     print("[SPARK]", *parts, flush=True)
 
 
-def write_delta_append(df, target_path, partition_by=None):
-    writer = df.write.format("delta").mode("append")
+def target_write_partitions(row_count, max_partitions=12):
+    """Choose output file count based on batch size to avoid tiny-file ADLS overhead."""
+    if row_count <= 5000:
+        return 1
+    if row_count <= 25000:
+        return 2
+    if row_count <= 100000:
+        return 4
+    return max_partitions
+
+
+def write_delta_append(df, target_path, partition_by=None, num_files=None):
+    out_df = df.coalesce(num_files) if num_files else df
+    writer = out_df.write.format("delta").mode("append")
     if partition_by:
         writer = writer.partitionBy(partition_by)
     writer.save(target_path)
@@ -377,7 +390,7 @@ def append_pipeline_kpi(spark, target_path, batch_id, batch_start, raw_records_b
     )
 
     kpi_df = spark.createDataFrame([row], schema=PIPELINE_KPI_SCHEMA)
-    write_delta_append(kpi_df, target_path)
+    write_delta_append(kpi_df, target_path, num_files=1)
     return batch_duration_sec, valid_records, quarantine_records, anomaly_records
 
 
@@ -403,10 +416,7 @@ def process_micro_batch(batch_df, batch_id, spark, paths):
         if raw_records_batch == 0:
             return
 
-        # 1. Bronze: raw Kafka payload + metadata
-        write_delta_append(raw_stage_df, paths["bronze_raw"], partition_by="ingest_date")
-
-        # 2. Silver: schema validation, quarantine, and anomaly detection
+        # 1. Silver split & cache before parallel writes so every writer hits warm memory
         cleaned_raw_df, quarantine_df = split_silver_records(raw_stage_df)
         cleaned_df = cleaned_raw_df.persist(StorageLevel.MEMORY_AND_DISK)
 
@@ -427,21 +437,72 @@ def process_micro_batch(batch_df, batch_id, spark, paths):
         quarantine_records = max(0, raw_records_batch - valid_records)
         anomaly_records = int(stats["anomaly_records_batch"] or 0)
 
-        if valid_records > 0:
-            write_delta_append(cleaned_df, paths["silver_cleaned"], partition_by="event_date")
+        # 2. Write Bronze, Silver, and Gold tables concurrently across Fair Scheduler pools
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futures = [
+                executor.submit(
+                    write_delta_append,
+                    raw_stage_df,
+                    paths["bronze_raw"],
+                    "ingest_date",
+                    target_write_partitions(raw_records_batch),
+                )
+            ]
 
-        if anomaly_records > 0:
-            anomalies_df = cleaned_df.filter(F.col("is_anomaly"))
-            write_delta_append(anomalies_df, paths["silver_anomalies"], partition_by="event_date")
+            if valid_records > 0:
+                futures.append(
+                    executor.submit(
+                        write_delta_append,
+                        cleaned_df,
+                        paths["silver_cleaned"],
+                        "event_date",
+                        target_write_partitions(valid_records),
+                    )
+                )
+                futures.append(
+                    executor.submit(
+                        upsert_device_latest_state,
+                        spark,
+                        cleaned_df,
+                        paths["gold_device_latest_state"],
+                    )
+                )
+                futures.append(
+                    executor.submit(
+                        upsert_device_metrics_1m,
+                        spark,
+                        cleaned_df,
+                        paths["gold_device_metrics_1m"],
+                    )
+                )
 
-        if quarantine_records > 0:
-            write_delta_append(quarantine_df, paths["silver_quarantine"], partition_by="ingest_date")
+            if anomaly_records > 0:
+                anomalies_df = cleaned_df.filter(F.col("is_anomaly"))
+                futures.append(
+                    executor.submit(
+                        write_delta_append,
+                        anomalies_df,
+                        paths["silver_anomalies"],
+                        "event_date",
+                        target_write_partitions(anomaly_records),
+                    )
+                )
 
-        # 3. Gold: state MERGE, 1m window MERGE, and batch KPI append
-        if valid_records > 0:
-            upsert_device_latest_state(spark, cleaned_df, paths["gold_device_latest_state"])
-            upsert_device_metrics_1m(spark, cleaned_df, paths["gold_device_metrics_1m"])
+            if quarantine_records > 0:
+                futures.append(
+                    executor.submit(
+                        write_delta_append,
+                        quarantine_df,
+                        paths["silver_quarantine"],
+                        "ingest_date",
+                        target_write_partitions(quarantine_records),
+                    )
+                )
 
+            for future in futures:
+                future.result()
+
+        # 3. Record end-to-end batch KPI after all Medallion writes finish
         duration, valid_cnt, quar_cnt, anom_cnt = append_pipeline_kpi(
             spark,
             paths["gold_pipeline_kpi"],

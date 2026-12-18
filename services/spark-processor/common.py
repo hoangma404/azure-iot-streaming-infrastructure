@@ -93,6 +93,7 @@ def build_spark_session(app_name, base_path):
     """Build a SparkSession configured for Delta Lake and optional ADLS Gen2."""
     shuffle_partitions = os.getenv("SPARK_SHUFFLE_PARTITIONS", "12").strip()
     spark_master = os.getenv("SPARK_MASTER", "").strip()
+    driver_memory = os.getenv("SPARK_DRIVER_MEMORY", "").strip()
 
     builder = (
         SparkSession.builder.appName(app_name)
@@ -100,7 +101,11 @@ def build_spark_session(app_name, base_path):
         .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
         .config("spark.sql.session.timeZone", "UTC")
         .config("spark.sql.shuffle.partitions", shuffle_partitions)
+        .config("spark.scheduler.mode", "FAIR")
     )
+
+    if driver_memory:
+        builder = builder.config("spark.driver.memory", driver_memory)
 
     if spark_master:
         builder = builder.master(spark_master)

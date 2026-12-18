@@ -6,7 +6,7 @@ metadata:
   labels:
     app: spark-lakehouse-maintenance
 spec:
-  schedule: "*/30 * * * *"
+  schedule: "0 * * * *"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
@@ -53,19 +53,33 @@ spec:
                 # Run locally inside the CronJob pod so it does not compete for Standalone cores.
                 - name: SPARK_MASTER
                   value: "local[2]"
+                - name: SPARK_DRIVER_MEMORY
+                  value: "1200m"
                 - name: SPARK_SHUFFLE_PARTITIONS
                   value: "4"
+                - name: SPARK_VACUUM_PARALLELISM
+                  value: "8"
                 - name: VACUUM_RETAIN_HOURS
                   value: "24"
                 - name: RUN_ZORDER
                   value: "true"
                 - name: PYSPARK_PYTHON
                   value: "python3"
-              command: ["python", "-u", "/workspace/maintenance.py"]
+              command:
+                - spark-submit
+                - --master
+                - local[2]
+                - --driver-memory
+                - 1200m
+                - --conf
+                - spark.sql.shuffle.partitions=4
+                - --conf
+                - spark.sql.sources.parallelPartitionDiscovery.parallelism=8
+                - /workspace/maintenance.py
               resources:
                 requests:
                   cpu: "250m"
-                  memory: "512Mi"
+                  memory: "1Gi"
                 limits:
                   cpu: "1000m"
-                  memory: "1536Mi"
+                  memory: "2560Mi"
