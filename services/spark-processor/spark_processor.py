@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -62,8 +63,29 @@ PIPELINE_KPI_SCHEMA = StructType(
 )
 
 
+_KNOWN_DELTA_TABLES = set()
+_KNOWN_DELTA_TABLES_LOCK = threading.Lock()
+
+
 def log(*parts):
     print("[SPARK]", *parts, flush=True)
+
+
+def _is_known_delta_table(spark, target_path):
+    """Avoid repeated ADLS metadata checks once a Delta table is known to exist."""
+    with _KNOWN_DELTA_TABLES_LOCK:
+        if target_path in _KNOWN_DELTA_TABLES:
+            return True
+    if DeltaTable.isDeltaTable(spark, target_path):
+        with _KNOWN_DELTA_TABLES_LOCK:
+            _KNOWN_DELTA_TABLES.add(target_path)
+        return True
+    return False
+
+
+def _mark_known_delta_table(target_path):
+    with _KNOWN_DELTA_TABLES_LOCK:
+        _KNOWN_DELTA_TABLES.add(target_path)
 
 
 def target_write_partitions(row_count, max_partitions=12):
@@ -194,7 +216,7 @@ def split_silver_records(raw_stage_df):
     return cleaned_df, quarantine_df
 
 
-def upsert_device_latest_state(spark, cleaned_df, target_path):
+def upsert_device_latest_state(spark, cleaned_df, target_path, valid_records=0):
     """Aggregate sensor batch stats and ACID-MERGE into gold/device_latest_state."""
     latest_struct = F.max(
         F.struct(
@@ -256,8 +278,12 @@ def upsert_device_latest_state(spark, cleaned_df, target_path):
         )
     )
 
-    if not DeltaTable.isDeltaTable(spark, target_path):
+    if 0 < valid_records <= 5000:
+        updates_df = updates_df.coalesce(1)
+
+    if not _is_known_delta_table(spark, target_path):
         updates_df.write.format("delta").mode("overwrite").save(target_path)
+        _mark_known_delta_table(target_path)
         return
 
     def _merge():
@@ -298,7 +324,14 @@ def upsert_device_latest_state(spark, cleaned_df, target_path):
     execute_with_delta_retry("gold_device_latest_state", _merge)
 
 
-def upsert_device_metrics_1m(spark, cleaned_df, target_path):
+def upsert_device_metrics_1m(
+    spark,
+    cleaned_df,
+    target_path,
+    valid_records=0,
+    min_win_utc=None,
+    max_win_utc=None,
+):
     """Aggregate 1-minute tumbling windows and ACID-MERGE into gold/device_metrics_1m."""
     updates_df = (
         cleaned_df.groupBy(F.window("event_time", "1 minute").alias("_w"), F.col("device_id"))
@@ -333,11 +366,32 @@ def upsert_device_metrics_1m(spark, cleaned_df, target_path):
         )
     )
 
-    if not DeltaTable.isDeltaTable(spark, target_path):
+    if 0 < valid_records <= 5000:
+        updates_df = updates_df.coalesce(1)
+
+    if not _is_known_delta_table(spark, target_path):
         updates_df.write.format("delta").mode("overwrite").partitionBy("metric_date").save(
             target_path
         )
+        _mark_known_delta_table(target_path)
         return
+
+    if min_win_utc and max_win_utc:
+        merge_condition = (
+            f"tgt.metric_date >= DATE '{min_win_utc[:10]}' "
+            f"AND tgt.metric_date <= DATE '{max_win_utc[:10]}' "
+            f"AND tgt.window_start >= TIMESTAMP '{min_win_utc}' "
+            f"AND tgt.window_start <= TIMESTAMP '{max_win_utc}' "
+            "AND tgt.metric_date = src.metric_date "
+            "AND tgt.window_start = src.window_start "
+            "AND tgt.device_id = src.device_id"
+        )
+    else:
+        merge_condition = (
+            "tgt.metric_date = src.metric_date "
+            "AND tgt.window_start = src.window_start "
+            "AND tgt.device_id = src.device_id"
+        )
 
     def _merge():
         (
@@ -345,9 +399,7 @@ def upsert_device_metrics_1m(spark, cleaned_df, target_path):
             .alias("tgt")
             .merge(
                 updates_df.alias("src"),
-                "tgt.metric_date = src.metric_date "
-                "AND tgt.window_start = src.window_start "
-                "AND tgt.device_id = src.device_id",
+                merge_condition,
             )
             .whenMatchedUpdate(
                 set={
@@ -454,6 +506,12 @@ def process_micro_batch(batch_df, batch_id, spark, paths):
                 "vibration_alert_records_batch"
             ),
             F.countDistinct("device_id").alias("active_devices_batch"),
+            F.date_format(F.date_trunc("minute", F.min("event_time")), "yyyy-MM-dd HH:mm:ss").alias(
+                "min_win_utc"
+            ),
+            F.date_format(F.date_trunc("minute", F.max("event_time")), "yyyy-MM-dd HH:mm:ss").alias(
+                "max_win_utc"
+            ),
             F.max("event_time").alias("max_event_time"),
         ).collect()[0]
 
@@ -462,7 +520,7 @@ def process_micro_batch(batch_df, batch_id, spark, paths):
         anomaly_records = int(stats["anomaly_records_batch"] or 0)
 
         # 2. Write Bronze, Silver, and Gold tables concurrently across Fair Scheduler pools
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with ThreadPoolExecutor(max_workers=6) as executor:
             futures = [
                 executor.submit(
                     write_delta_append,
@@ -489,6 +547,7 @@ def process_micro_batch(batch_df, batch_id, spark, paths):
                         spark,
                         cleaned_df,
                         paths["gold_device_latest_state"],
+                        valid_records,
                     )
                 )
                 futures.append(
@@ -497,6 +556,9 @@ def process_micro_batch(batch_df, batch_id, spark, paths):
                         spark,
                         cleaned_df,
                         paths["gold_device_metrics_1m"],
+                        valid_records,
+                        stats["min_win_utc"],
+                        stats["max_win_utc"],
                     )
                 )
 
