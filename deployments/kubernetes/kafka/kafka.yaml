@@ -4,7 +4,7 @@
 #   2. kubectl apply -f deployments/kubernetes/base/kafka-local-storageclass.yaml
 #   3. Install Strimzi Operator watching namespace iot-streaming:
 #      kubectl create -f "https://strimzi.io/install/latest?namespace=iot-streaming" -n iot-streaming
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: KafkaNodePool
 metadata:
   name: combined
@@ -59,7 +59,7 @@ spec:
                   strimzi.io/pool-name: combined
               topologyKey: kubernetes.io/hostname
 ---
-apiVersion: kafka.strimzi.io/v1beta2
+apiVersion: kafka.strimzi.io/v1
 kind: Kafka
 metadata:
   name: iot-kafka
