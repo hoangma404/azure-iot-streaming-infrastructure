@@ -77,6 +77,24 @@ def target_write_partitions(row_count, max_partitions=12):
     return max_partitions
 
 
+def execute_with_delta_retry(operation_name, fn, max_attempts=4, base_delay=0.5):
+    """Retry Delta MERGE operations when concurrent OPTIMIZE commits first."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return fn()
+        except Exception as exc:
+            msg = str(exc)
+            is_conflict = "DELTA_CONCURRENT_" in msg or "ConcurrentAppendException" in msg
+            if not is_conflict or attempt == max_attempts:
+                raise
+            delay = base_delay * attempt
+            log(
+                f"{operation_name} hit concurrent Delta commit "
+                f"(attempt {attempt}/{max_attempts}), retrying in {delay:.1f}s"
+            )
+            time.sleep(delay)
+
+
 def write_delta_append(df, target_path, partition_by=None, num_files=None):
     out_df = df.coalesce(num_files) if num_files else df
     writer = out_df.write.format("delta").mode("append")
@@ -242,39 +260,42 @@ def upsert_device_latest_state(spark, cleaned_df, target_path):
         updates_df.write.format("delta").mode("overwrite").save(target_path)
         return
 
-    (
-        DeltaTable.forPath(spark, target_path)
-        .alias("tgt")
-        .merge(updates_df.alias("src"), "tgt.device_id = src.device_id")
-        .whenMatchedUpdate(
-            set={
-                "total_records": "tgt.total_records + src.total_records",
-                "sum_temperature": "tgt.sum_temperature + src.sum_temperature",
-                "sum_humidity": "tgt.sum_humidity + src.sum_humidity",
-                "sum_vibration": "tgt.sum_vibration + src.sum_vibration",
-                "avg_temperature": "(tgt.sum_temperature + src.sum_temperature) / (tgt.total_records + src.total_records)",
-                "avg_humidity": "(tgt.sum_humidity + src.sum_humidity) / (tgt.total_records + src.total_records)",
-                "avg_vibration": "(tgt.sum_vibration + src.sum_vibration) / (tgt.total_records + src.total_records)",
-                "min_temperature": "least(tgt.min_temperature, src.min_temperature)",
-                "max_temperature": "greatest(tgt.max_temperature, src.max_temperature)",
-                "min_humidity": "least(tgt.min_humidity, src.min_humidity)",
-                "max_humidity": "greatest(tgt.max_humidity, src.max_humidity)",
-                "max_vibration": "greatest(tgt.max_vibration, src.max_vibration)",
-                "latest_temperature": "CASE WHEN src.latest_reading_time >= tgt.latest_reading_time THEN src.latest_temperature ELSE tgt.latest_temperature END",
-                "latest_humidity": "CASE WHEN src.latest_reading_time >= tgt.latest_reading_time THEN src.latest_humidity ELSE tgt.latest_humidity END",
-                "latest_vibration": "CASE WHEN src.latest_reading_time >= tgt.latest_reading_time THEN src.latest_vibration ELSE tgt.latest_vibration END",
-                "latest_reading_time": "greatest(tgt.latest_reading_time, src.latest_reading_time)",
-                "temperature_alert_records": "tgt.temperature_alert_records + src.temperature_alert_records",
-                "vibration_alert_records": "tgt.vibration_alert_records + src.vibration_alert_records",
-                "temperature_alert": "CASE WHEN src.latest_reading_time >= tgt.latest_reading_time THEN src.temperature_alert ELSE tgt.temperature_alert END",
-                "vibration_alert": "CASE WHEN src.latest_reading_time >= tgt.latest_reading_time THEN src.vibration_alert ELSE tgt.vibration_alert END",
-                "last_seen": "greatest(tgt.last_seen, src.last_seen)",
-                "updated_at": "src.updated_at",
-            }
+    def _merge():
+        (
+            DeltaTable.forPath(spark, target_path)
+            .alias("tgt")
+            .merge(updates_df.alias("src"), "tgt.device_id = src.device_id")
+            .whenMatchedUpdate(
+                set={
+                    "total_records": "tgt.total_records + src.total_records",
+                    "sum_temperature": "tgt.sum_temperature + src.sum_temperature",
+                    "sum_humidity": "tgt.sum_humidity + src.sum_humidity",
+                    "sum_vibration": "tgt.sum_vibration + src.sum_vibration",
+                    "avg_temperature": "(tgt.sum_temperature + src.sum_temperature) / (tgt.total_records + src.total_records)",
+                    "avg_humidity": "(tgt.sum_humidity + src.sum_humidity) / (tgt.total_records + src.total_records)",
+                    "avg_vibration": "(tgt.sum_vibration + src.sum_vibration) / (tgt.total_records + src.total_records)",
+                    "min_temperature": "least(tgt.min_temperature, src.min_temperature)",
+                    "max_temperature": "greatest(tgt.max_temperature, src.max_temperature)",
+                    "min_humidity": "least(tgt.min_humidity, src.min_humidity)",
+                    "max_humidity": "greatest(tgt.max_humidity, src.max_humidity)",
+                    "max_vibration": "greatest(tgt.max_vibration, src.max_vibration)",
+                    "latest_temperature": "CASE WHEN src.latest_reading_time >= tgt.latest_reading_time THEN src.latest_temperature ELSE tgt.latest_temperature END",
+                    "latest_humidity": "CASE WHEN src.latest_reading_time >= tgt.latest_reading_time THEN src.latest_humidity ELSE tgt.latest_humidity END",
+                    "latest_vibration": "CASE WHEN src.latest_reading_time >= tgt.latest_reading_time THEN src.latest_vibration ELSE tgt.latest_vibration END",
+                    "latest_reading_time": "greatest(tgt.latest_reading_time, src.latest_reading_time)",
+                    "temperature_alert_records": "tgt.temperature_alert_records + src.temperature_alert_records",
+                    "vibration_alert_records": "tgt.vibration_alert_records + src.vibration_alert_records",
+                    "temperature_alert": "CASE WHEN src.latest_reading_time >= tgt.latest_reading_time THEN src.temperature_alert ELSE tgt.temperature_alert END",
+                    "vibration_alert": "CASE WHEN src.latest_reading_time >= tgt.latest_reading_time THEN src.vibration_alert ELSE tgt.vibration_alert END",
+                    "last_seen": "greatest(tgt.last_seen, src.last_seen)",
+                    "updated_at": "src.updated_at",
+                }
+            )
+            .whenNotMatchedInsertAll()
+            .execute()
         )
-        .whenNotMatchedInsertAll()
-        .execute()
-    )
+
+    execute_with_delta_retry("gold_device_latest_state", _merge)
 
 
 def upsert_device_metrics_1m(spark, cleaned_df, target_path):
@@ -318,33 +339,36 @@ def upsert_device_metrics_1m(spark, cleaned_df, target_path):
         )
         return
 
-    (
-        DeltaTable.forPath(spark, target_path)
-        .alias("tgt")
-        .merge(
-            updates_df.alias("src"),
-            "tgt.metric_date = src.metric_date "
-            "AND tgt.window_start = src.window_start "
-            "AND tgt.device_id = src.device_id",
+    def _merge():
+        (
+            DeltaTable.forPath(spark, target_path)
+            .alias("tgt")
+            .merge(
+                updates_df.alias("src"),
+                "tgt.metric_date = src.metric_date "
+                "AND tgt.window_start = src.window_start "
+                "AND tgt.device_id = src.device_id",
+            )
+            .whenMatchedUpdate(
+                set={
+                    "records": "tgt.records + src.records",
+                    "sum_temperature": "tgt.sum_temperature + src.sum_temperature",
+                    "sum_humidity": "tgt.sum_humidity + src.sum_humidity",
+                    "sum_vibration": "tgt.sum_vibration + src.sum_vibration",
+                    "avg_temperature": "(tgt.sum_temperature + src.sum_temperature) / (tgt.records + src.records)",
+                    "min_temperature": "least(tgt.min_temperature, src.min_temperature)",
+                    "max_temperature": "greatest(tgt.max_temperature, src.max_temperature)",
+                    "avg_humidity": "(tgt.sum_humidity + src.sum_humidity) / (tgt.records + src.records)",
+                    "avg_vibration": "(tgt.sum_vibration + src.sum_vibration) / (tgt.records + src.records)",
+                    "max_vibration": "greatest(tgt.max_vibration, src.max_vibration)",
+                    "anomaly_count": "tgt.anomaly_count + src.anomaly_count",
+                }
+            )
+            .whenNotMatchedInsertAll()
+            .execute()
         )
-        .whenMatchedUpdate(
-            set={
-                "records": "tgt.records + src.records",
-                "sum_temperature": "tgt.sum_temperature + src.sum_temperature",
-                "sum_humidity": "tgt.sum_humidity + src.sum_humidity",
-                "sum_vibration": "tgt.sum_vibration + src.sum_vibration",
-                "avg_temperature": "(tgt.sum_temperature + src.sum_temperature) / (tgt.records + src.records)",
-                "min_temperature": "least(tgt.min_temperature, src.min_temperature)",
-                "max_temperature": "greatest(tgt.max_temperature, src.max_temperature)",
-                "avg_humidity": "(tgt.sum_humidity + src.sum_humidity) / (tgt.records + src.records)",
-                "avg_vibration": "(tgt.sum_vibration + src.sum_vibration) / (tgt.records + src.records)",
-                "max_vibration": "greatest(tgt.max_vibration, src.max_vibration)",
-                "anomaly_count": "tgt.anomaly_count + src.anomaly_count",
-            }
-        )
-        .whenNotMatchedInsertAll()
-        .execute()
-    )
+
+    execute_with_delta_retry("gold_device_metrics_1m", _merge)
 
 
 def append_pipeline_kpi(spark, target_path, batch_id, batch_start, raw_records_batch, stats):
