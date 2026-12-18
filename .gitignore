@@ -64,3 +64,28 @@ scripts/cluster-nodes.json
 deployments/k3s/wireguard-fallback/wg0*.conf
 deployments/k3s/wireguard-fallback/*.key
 benchmark-results/
+
+
+## File tạm của LaTeX
+*.aux
+*.lof
+*.log
+*.lot
+*.fls
+*.out
+*.toc
+*.fmt
+*.fot
+*.cb
+*.cb2
+*.lb
+*.fdb_latexmk
+*.synctex.gz
+*.bbl
+*.blg
+*.nav
+*.snm
+*.vrb
+
+## Bỏ qua file PDF 
+*.pdf
