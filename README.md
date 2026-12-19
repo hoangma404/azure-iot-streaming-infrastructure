@@ -1,188 +1,252 @@
 # Nền tảng truyền dữ liệu IoT trên Azure
 
 Nền tảng truyền dữ liệu IoT đầu cuối được xây dựng bằng **Microsoft
-Azure, MQTT, Apache Kafka, PySpark, Docker, K3s và Terraform**.
+Azure, MQTT (EMQX), Apache Kafka, Apache Spark Structured Streaming,
+Delta Lake, Docker, K3s và Terraform**.
 
 Nền tảng mô phỏng các thiết bị cảm biến IoT, tiếp nhận dữ liệu đo lường
-thông qua luồng truyền tin dựa trên MQTT, lưu trữ các sự kiện thô trong
-Azure Blob Storage, xử lý dữ liệu bằng PySpark, phát hiện dữ liệu bất
-thường và hiển thị thông tin giám sát thông qua dashboard Streamlit.
+thông qua luồng truyền tin dựa trên MQTT, đệm sự kiện trong cụm Kafka
+3 node, xử lý dữ liệu bằng Spark Structured Streaming, lưu trữ theo mô
+hình Lakehouse Medallion (Bronze / Silver / Gold) bằng Delta Lake trên
+Azure Data Lake Storage Gen2, phát hiện dữ liệu bất thường, cách ly dữ
+liệu lỗi (Quarantine) và hiển thị thông tin giám sát thông qua dashboard
+Streamlit.
 
-**Mục tiêu:** minh họa pipeline telemetry đầu cuối từ Generator trên
-Windows đến lưu trữ, xử lý batch và dashboard; đây không phải nền tảng
-HA hoặc triển khai Spark Structured Streaming.
+**Mục tiêu:** minh họa pipeline telemetry đầu cuối, phân tán trên 4 Azure
+Subscription (8 VM, 16 vCPU), được nâng cấp từ phiên bản v1 (2 VM,
+Mosquitto, Blob Storage, Spark polling) lên mức tải mục tiêu 15.000
+msg/s qua MQTT. Dự án không khẳng định exactly-once đầu-cuối; xem mục 14
+để biết phạm vi và hạn chế đã đo.
 
 ## 1. Tổng quan dự án
 
-Hệ thống hiện có hai môi trường K3s riêng trên Azure: Main VM chạy pipeline
-tiếp nhận dữ liệu và dashboard, Spark VM chạy processor. IoT Sensor
-Generator chạy trên máy Windows của người dùng và gửi telemetry đến
-Mosquitto qua MQTT TLS; Generator không chạy trên VM hoặc trong Kubernetes.
+Hệ thống hiện có một cụm K3s 7 node trải trên 4 Azure Subscription, cùng
+một VM tạo tải (`vm-loadgen`) nằm ngoài cụm. `vm-edge` là K3s Server và
+là VM duy nhất có Public IP. IoT Sensor Generator chạy trên `vm-loadgen`
+(hoặc máy của người dùng) và gửi telemetry đến EMQX qua MQTT; Generator
+không chạy trong Kubernetes.
 
 | Thành phần | Trách nhiệm |
 |---|---|
-| Main VM | Chạy K3s, pipeline tiếp nhận dữ liệu IoT và dashboard trong namespace `iot-streaming`. |
-| Spark VM | Chạy K3s và Spark Processor trong namespace `iot-streaming`. |
-| Azure Blob Storage | Lưu dữ liệu đo lường thô, bản tổng hợp đã xử lý và dữ liệu bất thường. |
+| `vm-edge` (Sub 1) | K3s Server (`workload=edge`); chạy EMQX, MQTT-to-Kafka Bridge, Streamlit Dashboard và Kafbat UI trong namespace `iot-streaming`. |
+| `vm-loadgen` (Sub 1) | Chạy Generator và `run-benchmark`; không thuộc cụm K3s, chỉ bật khi kiểm thử. |
+| `vm-kafka-1..3` (Sub 2, 3) | K3s Agent (`workload=kafka`); mỗi VM chạy một Kafka broker kiêm controller (KRaft) trên Data Disk 64 GB. |
+| `vm-spark-1..3` (Sub 3, 4) | K3s Agent (`workload=spark`); chạy Spark Master, 3 Spark Worker và Spark Driver. |
+| Azure Data Lake Storage Gen2 | Lưu các bảng Delta Bronze / Silver / Gold, checkpoint của Spark. |
 | Terraform | Khởi tạo và quản lý hạ tầng Azure. |
-| Managed Identity | Cung cấp xác thực không cần mật khẩu đối với tài nguyên Azure. |
+| Service Principal / SAS Token | Xác thực truy cập ADLS Gen2 từ Spark và Dashboard thông qua K8s Secret. |
 
 ### Các tính năng chính
 
--   Generator trên máy Windows mô phỏng cảm biến và gửi dữ liệu đo lường
-    đến Mosquitto qua MQTT TLS.
--   MQTT cung cấp cơ chế truyền tin nhẹ giữa thiết bị và pipeline tiếp
-    nhận dữ liệu.
--   Apache Kafka đệm và phân phối các sự kiện cảm biến đầu vào.
--   Một chương trình consumer viết bằng Python lưu dữ liệu đo lường thô
-    vào Azure Blob Storage.
--   PySpark định kỳ xử lý dữ liệu mới khả dụng.
+-   Generator đa tiến trình mô phỏng cảm biến và gửi dữ liệu đo lường
+    đến EMQX qua MQTT (Mode A). Generator cũng hỗ trợ bắn thẳng vào
+    Kafka (Mode B) nhưng chế độ này không nằm trong phạm vi benchmark.
+-   EMQX nhận thông điệp; 3 bản sao của MQTT-to-Kafka Bridge cùng đăng ký
+    theo Shared Subscription và đẩy dữ liệu thô vào Kafka.
+-   Apache Kafka 3 node KRaft (12 partitions, `replication.factor=3`,
+    `min.insync.replicas=2`) đệm và phân phối các sự kiện đầu vào.
+-   Spark Structured Streaming (Standalone, 1 Master + 3 Worker) đọc
+    trực tiếp từ Kafka và ghi đồng thời các tầng Bronze, Silver, Gold
+    trong mỗi micro-batch (`foreachBatch`).
 -   Cơ chế phát hiện bất thường xác định các giá trị đo vượt quá ngưỡng
-    đã cấu hình.
--   Dashboard Streamlit hiển thị dữ liệu đã xử lý và thông tin giám sát.
--   Azure Managed Identity và RBAC cung cấp quyền truy cập Blob Storage
-    mà không cần nhúng khóa Storage Account vào ứng dụng.
+    đã cấu hình; bản ghi JSON lỗi được tách sang Quarantine.
+-   Bảng Gold được cập nhật bằng Delta `MERGE INTO` (ACID); CronJob định
+    kỳ chạy `OPTIMIZE` và `VACUUM`.
+-   Dashboard Streamlit đọc trực tiếp các bảng Gold bằng `delta-rs`,
+    hiển thị KPI Throughput / Batch Duration / Lag, Top-30 thiết bị và
+    tab Delta Time Travel.
+-   Có thể chạy toàn bộ pipeline trên máy cục bộ bằng
+    `docker-compose.local.yml`, không cần Azure.
 
 ### Bắt đầu cho người mới
 
--   **Chạy Generator:** Windows, Python 3.11 và dependencies trong
-    `services\generator\requirements.txt`. Cấu hình biến môi trường cho
+-   **Chạy local:** cần Docker; xem mục 8 (`docker-compose.local.yml`).
+    Không cần tài khoản Azure.
+-   **Chạy Generator:** Python 3.11 và dependencies trong
+    `services/generator/requirements.txt`. Cấu hình biến môi trường cho
     process; source không tự nạp `.env`. Mặc định trong `.env.example` là
-    MQTT local không TLS, không dùng trực tiếp cho kết nối tới VM.
--   **Triển khai ứng dụng:** cần quyền truy cập hai cụm K3s riêng và
-    `kubectl` contexts đã được người vận hành xác minh. Secret GHCR/MQTT
-    và quyền Managed Identity/RBAC phải được cung cấp an toàn trước khi
-    triển khai.
--   **Build image:** cần Docker; CI build cả năm service nhưng chỉ push
+    MQTT local không TLS, không dùng trực tiếp cho kết nối tới `vm-edge`.
+-   **Triển khai ứng dụng:** cần quyền truy cập cụm K3s và `kubectl`
+    context đã được người vận hành xác minh. Secret `adls-credentials`,
+    `ghcr-credentials` và `mqtt-bridge-credentials` phải được cung cấp an
+    toàn trước khi triển khai.
+-   **Build image:** cần Docker; CI build cả bốn service nhưng chỉ push
     lên GHCR khi push branch `main`. Build không đồng nghĩa với deploy.
 -   **Quản lý hạ tầng:** Terraform/Azure CLI và quy trình review plan
     được thực hiện riêng, không thuộc CD.
 
-Để tìm hiểu kiến trúc, triển khai Kubernetes, CI/CD và vận hành, dùng các
-liên kết tài liệu ở mục 13. Không chạy Generator trên VM/Kubernetes.
+Để tìm hiểu Lakehouse, mạng liên Subscription và kết quả benchmark, dùng
+các liên kết tài liệu ở mục 14. Không chạy Generator trong Kubernetes.
 
 ## 2. Kiến trúc hệ thống
 
 ``` mermaid
 flowchart TB
-    subgraph WINDOWS["Máy Windows của người dùng"]
-        GEN["IoT Sensor Generator"]
+    subgraph LOADGEN["vm-loadgen · Sub 1 (ngoài cụm K3s)"]
+        GEN["IoT Sensor Generator<br/>đa tiến trình"]
     end
 
-    subgraph MAIN["Main VM · K3s · namespace iot-streaming"]
-        MQTT["Mosquitto MQTT Broker"]
-        BRIDGE["MQTT-to-Kafka Bridge"]
-        KAFKA[("Apache Kafka<br/>1 broker · 3 partitions")]
-        CONSUMER["Kafka-to-Azure Storage Consumer"]
-        DASH["Streamlit Dashboard"]
-
-        MQTT -->|"Subscribe to telemetry"| BRIDGE
-        BRIDGE -->|"Produce events"| KAFKA
-        KAFKA -->|"Consume events"| CONSUMER
+    subgraph EDGE["vm-edge · K3s Server · workload=edge"]
+        EMQX["EMQX 5.8<br/>MQTT Broker"]
+        BRIDGE["MQTT-to-Kafka Bridge<br/>3 replicas · Shared Subscription"]
+        DASH["Streamlit Dashboard<br/>delta-rs"]
+        KUI["Kafbat UI"]
     end
 
-    subgraph STORAGE["Azure Storage Account: stiotstreaming2026"]
-        RAW[("iot-raw")]
-        PROCESSED[("iot-processed")]
-        ANOMALIES[("iot-anomalies")]
+    subgraph KAFKAC["3 VM · workload=kafka (Sub 2, 3)"]
+        KAFKA[("Apache Kafka KRaft<br/>3 brokers · 12 partitions · RF=3")]
     end
 
-    subgraph SPARK["Spark VM · K3s · namespace iot-streaming"]
-        SPARK_APP["PySpark Processor"]
+    subgraph SPARKC["3 VM · workload=spark (Sub 3, 4)"]
+        MASTER["Spark Master"]
+        WORKERS["3 Spark Workers"]
+        DRIVER["Spark Driver<br/>Structured Streaming"]
+        MAINT["CronJob maintenance<br/>OPTIMIZE · VACUUM"]
     end
 
-    GEN -->|"MQTT TLS · NodePort 31884"| MQTT
-    CONSUMER -->|"Write raw JSONL"| RAW
-    RAW -->|"Poll and read new data"| SPARK_APP
-    SPARK_APP -->|"Write summaries"| PROCESSED
-    SPARK_APP -->|"Write anomaly records"| ANOMALIES
+    subgraph ADLS["Azure Data Lake Storage Gen2 · filesystem lakehouse"]
+        BRONZE[("Bronze<br/>iot_raw")]
+        SILVER[("Silver<br/>iot_cleaned · iot_anomalies · iot_quarantine")]
+        GOLD[("Gold<br/>device_metrics_1m · device_latest_state · pipeline_kpi")]
+    end
 
-    PROCESSED --> DASH
+    GEN -->|"MQTT · TLS NodePort 31884"| EMQX
+    EMQX -->|"Subscribe to telemetry"| BRIDGE
+    BRIDGE -->|"Produce events"| KAFKA
+    KUI -.->|"Monitor"| KAFKA
+    KAFKA -->|"Read stream (10-15s)"| DRIVER
+    DRIVER --> MASTER
+    MASTER --> WORKERS
+    WORKERS --> BRONZE
+    WORKERS --> SILVER
+    WORKERS --> GOLD
+    MAINT -.->|"Compaction"| GOLD
+    GOLD -->|"delta-rs"| DASH
 ```
 
 ### Luồng dữ liệu
 
 1.  **Tạo dữ liệu:** Generator mô phỏng các thiết bị cảm biến và gửi dữ
-    liệu đo lường qua MQTT.
-2.  **Tiếp nhận thông điệp:** Mosquitto nhận thông điệp từ cảm biến.
-    MQTT-to-Kafka Bridge chuyển tiếp các thông điệp này đến Kafka.
+    liệu đo lường qua MQTT đến topic `iot/sensors/data`.
+2.  **Tiếp nhận thông điệp:** EMQX nhận thông điệp từ cảm biến. Ba bản
+    sao MQTT-to-Kafka Bridge cùng đăng ký theo Shared Subscription và
+    chuyển tiếp nguyên bản thông điệp (raw bytes) đến Kafka.
 3.  **Đệm thông điệp:** Kafka lưu các sự kiện đầu vào trong topic
-    `iot-sensor-data`.
-4.  **Lưu trữ dữ liệu thô:** Storage consumer đọc các bản ghi Kafka và
-    ghi các lô dữ liệu JSONL vào Blob container `iot-raw`.
-5.  **Xử lý dữ liệu:** Spark processor định kỳ truy vấn dữ liệu thô và
-    xử lý các bản ghi bằng PySpark.
+    `iot-sensor-data` (12 partitions, `replication.factor=3`,
+    `min.insync.replicas=2`, nén LZ4, lưu giữ 2 giờ).
+4.  **Xử lý dữ liệu:** Spark Structured Streaming đọc trực tiếp từ Kafka
+    theo micro-batch (`PROCESS_INTERVAL` giây, tối đa
+    `MAX_OFFSETS_PER_TRIGGER` bản ghi mỗi batch). Mỗi batch được đọc một
+    lần rồi ghi đồng thời các tầng Bronze, Silver, Gold.
+5.  **Lưu trữ theo Medallion:** Bronze giữ dữ liệu thô kèm metadata
+    Kafka; Silver giữ dữ liệu đã làm sạch, bản ghi bất thường và bản ghi
+    bị cách ly; Gold giữ các bảng tổng hợp phục vụ Dashboard.
 6.  **Phát hiện bất thường:** Processor đánh giá các giá trị cảm biến
-    dựa trên những ngưỡng đã cấu hình.
-7.  **Trực quan hóa:** Dashboard Streamlit đọc các bản tổng hợp đã xử lý
-    từ Blob container `iot-processed` và hiển thị thông tin giám sát.
+    dựa trên những ngưỡng đã cấu hình; bản ghi không parse được theo
+    schema được đưa vào Quarantine.
+7.  **Trực quan hóa:** Dashboard Streamlit đọc các bảng Gold bằng
+    `delta-rs` (không cần Spark) và hiển thị ba tab: Giám sát realtime,
+    Xu hướng theo phút và Lakehouse Time Travel.
+8.  **Bảo trì:** Kubernetes CronJob chạy mỗi giờ để `OPTIMIZE` (Z-ORDER
+    theo `device_id`) và `VACUUM` với thời gian giữ lại 24 giờ.
 
-**Mô hình xử lý:** Phiên bản triển khai này sử dụng cơ chế truy vấn định
-kỳ (polling) và xử lý theo micro-batch. Đây không phải là một triển khai
-Apache Spark Structured Streaming.
+**Mô hình xử lý:** Phiên bản triển khai này sử dụng Apache Spark
+Structured Streaming với `foreachBatch`; các bảng Gold dùng Delta
+`MERGE INTO` để upsert có giao dịch ACID, trạng thái đọc Kafka được lưu
+bằng checkpoint trên ADLS Gen2. Tài liệu này không khẳng định
+exactly-once đầu-cuối: Bridge cấu hình Kafka Producer `acks=1` và Spark
+đọc Kafka với `failOnDataLoss=false`.
 
 ## 3. Kiến trúc hạ tầng
 
-Hạ tầng Azure được phân tách thành hai máy ảo; cả hai đều chạy K3s, nhưng
-là hai môi trường Kubernetes độc lập. Namespace `iot-streaming` phải được
-tạo riêng trên mỗi cụm.
+Hạ tầng Azure được phân tách thành 8 máy ảo trên 4 Azure Subscription
+(Azure for Students, tối đa 4 vCPU mỗi Subscription). Bảy VM tạo thành
+**một** cụm K3s duy nhất; `vm-loadgen` là VM độc lập. Namespace
+`iot-streaming` được tạo một lần trên cụm này.
 
-| Thuộc tính | Main VM | Spark VM |
-|---|---|---|
-| Hệ điều hành | Ubuntu 22.04 | Ubuntu 22.04 |
-| Kích thước VM | `Standard_B2as_v2` | `Standard_B4as_v2` |
-| vCPU | 2 | 4 |
-| Bộ nhớ | 8 GiB | 16 GiB |
-| Nền tảng container | K3s | K3s |
-| Namespace | `iot-streaming` | `iot-streaming` |
-| Khối lượng công việc chính | Mosquitto, MQTT-to-Kafka Bridge, Kafka, Storage Consumer, Streamlit Dashboard | Spark Processor |
-| Xác thực | System-assigned Managed Identity | System-assigned Managed Identity |
+| Thuộc tính | Giá trị |
+|---|---|
+| Hệ điều hành | Ubuntu 22.04 |
+| Kích thước VM | `Standard_B2as_v2` (tất cả 8 VM) |
+| vCPU | 2 mỗi VM, tổng 16 |
+| Bộ nghớ | 8 GiB mỗi VM, tổng 64 GiB |
+| Region | `eastasia` |
+| Nền tảng container | K3s (1 Server + 6 Agent) |
+| Namespace | `iot-streaming` |
+| Xác thực ADLS Gen2 | Service Principal (OAuth2) hoặc SAS Token |
 
-Cả hai VM được kết nối với cùng một Azure Virtual Network và sử dụng
-mạng riêng để giao tiếp khi cần thiết.
+| Subscription | Stack Terraform | VNet / Subnet | VM | Data Disk | Public IP |
+|---|---|---|---|---|---|
+| Sub 1 | `sub1-edge-lakehouse` | `10.10.0.0/16` · `10.10.1.0/24` | `vm-edge`, `vm-loadgen` + ADLS Gen2 | Không | 1 Static IP trên `vm-edge` |
+| Sub 2 | `sub2-kafka-ab` | `10.20.0.0/16` · `10.20.1.0/24` | `vm-kafka-1`, `vm-kafka-2` | 2 × 64 GB | Không |
+| Sub 3 | `sub3-kafka-c-spark-1` | `10.30.0.0/16` · `10.30.1.0/24` | `vm-kafka-3`, `vm-spark-1` | 1 × 64 GB | Không |
+| Sub 4 | `sub4-spark-23` | `10.40.0.0/16` · `10.40.1.0/24` | `vm-spark-2`, `vm-spark-3` | Không | Không |
+
+Các VNet được nối với nhau bằng VNet Peering full-mesh (6 cặp) hoặc
+WireGuard mesh dự phòng (`10.99.0.0/24`, UDP `51820`) khi Tenant không
+cho phép Peering. K3s dùng Pod CIDR `10.244.0.0/16` và Service CIDR
+`10.245.0.0/16`. NSG của `vm-edge` chỉ mở các cổng `22`, `31884` và
+`32006` cho các CIDR trong `allowed_client_cidrs`. Hướng dẫn chi tiết
+nằm trong [docs/multi-sub-networking.md](docs/multi-sub-networking.md).
 
 ### Phân bổ tài nguyên
 
-Spark Processor trên môi trường Kubernetes hiện khai báo:
+Các workload trên Kubernetes hiện khai báo:
 
-| Tài nguyên | Request | Limit |
-|---|---:|---:|
-| CPU | 1 core | 3 cores |
-| Bộ nhớ | 2 GiB | 10 GiB |
+| Workload | Request (CPU / RAM) | Limit (CPU / RAM) | Ghi chú |
+|---|---|---|---|
+| EMQX | 250m / 512 MiB | 1 / 1536 MiB | 1 pod trên `vm-edge`, tắt persistence |
+| Dashboard | 200m / 512 MiB | 1000m / 1536 MiB | container port `8501`, NodePort `32006` |
+| Kafka broker | - | - | JVM heap `-Xms2048m -Xmx2048m`, PVC 60 GiB |
+| Spark Master | 250m / 512 MiB | 500m / 1 GiB | UI `:8080` |
+| Spark Worker (3 bản sao) | 500m / 2 GiB | 1800m / 5632 MiB | `SPARK_WORKER_CORES=2`, `SPARK_WORKER_MEMORY=5g` |
+| Spark Driver | 250m / 1 GiB | 1000m / 2560 MiB | `--driver-memory 1200m` |
+| CronJob maintenance | 250m / 1 GiB | 1000m / 2560 MiB | chạy mỗi giờ (`0 * * * *`) |
 
-Manifest Kubernetes đặt `PROCESS_INTERVAL=10` giây. Docker Compose là
-phương án triển khai thay thế/tham khảo, không phải cấu hình đang chạy
-hiện tại. File Compose của Spark đặt giới hạn CPU 3.5 cores, bộ nhớ
-12 GiB, dùng host network và mặc định `PROCESS_INTERVAL=15` giây.
+Spark Driver chạy với `spark.executor.instances=3`,
+`spark.executor.cores=2`, `spark.executor.memory=4g`,
+`spark.cores.max=6` và `spark.sql.shuffle.partitions=12`. Manifest đặt
+`PROCESS_INTERVAL=15` giây và `MAX_OFFSETS_PER_TRIGGER=300000`.
 
-File Compose của Dashboard cũng là phương án thay thế/tham khảo: dùng
-host network, mặc định port `2006`, giới hạn CPU 1 core và bộ nhớ 1 GiB.
-Trong manifest Kubernetes, Dashboard có limit CPU `500m`, bộ nhớ `1Gi`,
-container port `8501` và Service NodePort `32006`.
+### Azure Data Lake Storage Gen2
 
-### Azure Storage
+Nền tảng sử dụng một Storage Account bật Hierarchical Namespace
+(`is_hns_enabled = true`), access tier `Hot`, TLS tối thiểu `TLS1_2`, có
+Lifecycle Policy xóa dữ liệu sau `retention_days` (mặc định 7 ngày). Tên
+Storage Account được đặt qua biến `storage_account_name` (ví dụ trong
+file mẫu: `stiotlakehouse2026lan`) và dữ liệu nằm trong filesystem
+`lakehouse`:
 
-Nền tảng sử dụng một Azure Storage Account với các Blob container sau:
-
-Storage Account: `stiotstreaming2026`
-
-| Container | Mục đích |
+| Đường dẫn | Mục đích |
 |---|---|
-| `iot-raw` | Dữ liệu đo lường thô từ cảm biến ở định dạng JSONL. |
-| `iot-processed` | Các bản tổng hợp đã xử lý và trạng thái cảm biến. |
-| `iot-anomalies` | Các bản ghi bất thường được phát hiện. |
+| `bronze/iot_raw` | Dữ liệu thô và metadata Kafka (`partition`, `offset`, `kafka_timestamp`). |
+| `silver/iot_cleaned` | Dữ liệu đo lường đã parse theo schema. |
+| `silver/iot_anomalies` | Các bản ghi bất thường được phát hiện. |
+| `silver/iot_quarantine` | Các bản ghi lỗi bị cách ly. |
+| `gold/device_metrics_1m` | Tổng hợp theo cửa sổ 1 phút. |
+| `gold/device_latest_state` | Trạng thái mới nhất của từng thiết bị (`MERGE`). |
+| `gold/pipeline_kpi` | KPI mỗi micro-batch: throughput, batch duration, chất lượng dữ liệu. |
+| `_checkpoints` | Checkpoint của Spark Structured Streaming. |
+
+Schema chi tiết của các bảng nằm trong
+[docs/lakehouse-medallion.md](docs/lakehouse-medallion.md).
 
 ### Quản lý danh tính và quyền truy cập
 
-Cả hai máy ảo đều sử dụng System-assigned Managed Identity.
+Spark và Dashboard xác thực với ADLS Gen2 thông qua Kubernetes Secret
+`adls-credentials` trong namespace `iot-streaming`, theo một trong hai
+chế độ (biến `AZURE_AUTH_MODE`):
 
-Vai trò Azure được gán là `Storage Blob Data Contributor`, với phạm vi
-áp dụng ở cấp Storage Account.
+-   `oauth` (khuyến nghị): Service Principal với `AZURE_TENANT_ID`,
+    `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`. Service Principal cần vai
+    trò `Storage Blob Data Contributor` ở phạm vi Storage Account; vai
+    trò này được gán riêng, không do các stack Terraform mới tạo.
+-   `sas`: dùng `AZURE_STORAGE_SAS_TOKEN` khi Microsoft Entra ID không
+    cho phép tạo Service Principal.
 
-Storage Account đã tắt Shared Key Authorization. Các ứng dụng sử dụng
-System-assigned Managed Identity, Microsoft Entra ID và RBAC thông qua
-Azure Identity và `DefaultAzureCredential`. Ứng dụng không lưu hoặc sử
-dụng Storage Account Key.
+Biến Terraform `shared_access_key_enabled` mặc định là `true` để cho
+phép phương án SAS; đặt `false` nếu chỉ dùng OAuth. Ứng dụng không nhúng
+Storage Account Key; không commit giá trị thật của các Secret này.
 
 ## 4. Công nghệ sử dụng
 
@@ -192,15 +256,18 @@ dụng Storage Account Key.
 | Terraform | Hạ tầng dưới dạng mã (Infrastructure as Code). |
 | Ubuntu 22.04 | Hệ điều hành máy ảo. |
 | Docker | Đóng gói ứng dụng trong container. |
-| K3s / Kubernetes | Điều phối container trên Main VM và Spark VM. |
-| Docker Compose | Phương án chạy ứng dụng độc lập. |
+| K3s / Kubernetes | Điều phối container trên cụm K3s 7 node. |
+| Docker Compose | Môi trường phát triển cục bộ (`docker-compose.local.yml`). |
 | Python | Chương trình tạo dữ liệu cảm biến và các dịch vụ tích hợp. |
-| Eclipse Mosquitto | MQTT message broker. |
-| Apache Kafka | Đệm sự kiện và phân phối thông điệp. |
-| PySpark | Xử lý dữ liệu theo micro-batch. |
-| Azure Blob Storage | Lưu trữ đối tượng. |
-| Azure Identity | Xác thực bằng Managed Identity. |
+| EMQX 5.8 | MQTT message broker. |
+| Apache Kafka 4.0 (Strimzi) | Đệm sự kiện và phân phối thông điệp, 3 node KRaft. |
+| Kafbat UI | Theo dõi broker, partition và lag của Kafka. |
+| Apache Spark (Structured Streaming) | Xử lý dữ liệu streaming theo micro-batch trên Spark Standalone. |
+| Delta Lake | Định dạng bảng có ACID, MERGE, Time Travel cho Lakehouse. |
+| Azure Data Lake Storage Gen2 | Lưu trữ Lakehouse (HNS, Hot). |
+| delta-rs (`deltalake`) | Dashboard đọc bảng Delta không cần Spark. |
 | Streamlit | Dashboard giám sát. |
+| WireGuard | Nối mạng liên Subscription dự phòng. |
 | PowerShell | Tự động hóa quản lý hạ tầng cục bộ. |
 
 ## 5. Cấu trúc repository
@@ -209,37 +276,34 @@ dụng Storage Account Key.
 azure-iot-streaming-infrastructure/
 |
 +-- README.md
++-- plan.md
++-- phan_viec.md
 +-- .env.example
 +-- .gitignore
 +-- .gitattributes
-+-- .terraform.lock.hcl
++-- docker-compose.local.yml
 |
 +-- .github/
 |   +-- workflows/
 |       +-- ci.yml
 |       +-- cd.yml
 |
-+-- backend.tf
-+-- main.tf
-+-- versions.tf
-+-- providers.tf
-+-- variables.tf
-+-- network.tf
-+-- compute.tf
-+-- storage.tf
-+-- access.tf
-+-- iot-hub.tf                 (legacy)
-+-- iot-hub-access.tf          (legacy)
-+-- update-my-ip.ps1
++-- infra/
+|   +-- modules/
+|   |   +-- vnet/
+|   |   +-- vm-node/
+|   |   +-- adls-lakehouse/
+|   +-- stacks/
+|   |   +-- sub1-edge-lakehouse/
+|   |   +-- sub2-kafka-ab/
+|   |   +-- sub3-kafka-c-spark-1/
+|   |   +-- sub4-spark-23/
+|   |   +-- network-peering/
+|   +-- legacy/                (Terraform của kiến trúc v1, kèm IoT Hub)
 |
 +-- services/
 |   +-- generator/
 |   |   +-- data_generator.py
-|   |   +-- Dockerfile
-|   |   +-- requirements.txt
-|   |
-|   +-- iot-hub-bridge/        (legacy; not in the active architecture)
-|   |   +-- iot_hub_bridge.py
 |   |   +-- Dockerfile
 |   |   +-- requirements.txt
 |   |
@@ -248,74 +312,77 @@ azure-iot-streaming-infrastructure/
 |   |   +-- Dockerfile
 |   |   +-- requirements.txt
 |   |
-|   +-- storage-consumer/
-|   |   +-- kafka_to_azure.py
-|   |   +-- common.py
-|   |   +-- Dockerfile
-|   |   +-- requirements.txt
-|   |
 |   +-- spark-processor/
 |   |   +-- spark_processor.py
+|   |   +-- maintenance.py
 |   |   +-- common.py
 |   |   +-- Dockerfile
 |   |   +-- requirements.txt
 |   |
 |   +-- dashboard/
-|       +-- dashboard.py
-|       +-- common.py
-|       +-- Dockerfile
-|       +-- requirements.txt
+|   |   +-- dashboard.py
+|   |   +-- common.py
+|   |   +-- Dockerfile
+|   |   +-- requirements.txt
+|   |
+|   +-- legacy/                (không thuộc kiến trúc đang hoạt động)
+|       +-- iot-hub-bridge/
+|       +-- storage-consumer/
+|       +-- test_iothub_device_twin.py
+|       +-- test_iothub_telemetry.py
 |
-+-- test_mqtt_tls.py
-+-- test_iothub_device_twin.py (legacy)
-+-- test_iothub_telemetry.py   (legacy)
-|
-+-- messaging/
-|   +-- mosquitto/
-|       +-- config/
-|           +-- aclfile
-|           +-- mosquitto.conf
++-- scripts/
+|   +-- check-student-subs.ps1
+|   +-- cluster-power.ps1
+|   +-- cluster-nodes.example.json
+|   +-- run-benchmark.ps1
+|   +-- run-benchmark.sh
+|   +-- update-my-ip.ps1
+|   +-- test_mqtt_tls.py
 |
 +-- deployments/
+|   +-- k3s/
+|   |   +-- install-server.sh
+|   |   +-- install-agent.sh
+|   |   +-- wireguard-fallback/
 |   +-- kubernetes/
-|   |   +-- namespace.yaml
-|   |   +-- kafka/
-|   |   |   +-- kafka.yaml
-|   |   +-- mosquitto/
-|   |   |   +-- deployment.yaml
-|   |   |   +-- config-and-services.yaml
-|   |   |   +-- pvc.yaml
+|   |   +-- base/              (namespace, StorageClass, secrets-template)
+|   |   +-- emqx/
 |   |   +-- mqtt-bridge/
-|   |   |   +-- deployment.yaml
-|   |   +-- storage-consumer/
-|   |   |   +-- deployment.yaml
-|   |   +-- spark/
-|   |   |   +-- deployment.yaml
+|   |   +-- kafka/             (kafka.yaml, kafka-topic.yaml, kafbat-ui.yaml)
+|   |   +-- spark/             (master, worker, driver, maintenance CronJob)
 |   |   +-- dashboard/
-|   |       +-- deployment.yaml
-|   +-- docker-compose/
+|   |   +-- legacy-mosquitto/  (v1, giữ để đối chiếu)
+|   |   +-- legacy-storage-consumer/
+|   +-- legacy-docker-compose/
 |       +-- dashboard-compose.yaml
 |       +-- spark-compose.yaml
 |
 +-- docs/
-|   +-- architecture.md
-|   +-- kubernetes-deployment.md
-|   +-- ci-cd.md
-|   +-- operations.md
+|   +-- lakehouse-medallion.md
+|   +-- multi-sub-networking.md
+|   +-- benchmark-report.md
+|   +-- images/benchmark/
+|   +-- architecture.md        (v1)
+|   +-- kubernetes-deployment.md (v1)
+|   +-- ci-cd.md               (v1)
+|   +-- operations.md          (v1)
+|
++-- Report/                    (báo cáo LaTeX)
 ```
 
-### Trách nhiệm của năm dịch vụ đang hoạt động
+### Trách nhiệm của bốn dịch vụ đang hoạt động
 
 | Dịch vụ | Trách nhiệm |
 |---|---|
-| `generator` | Mô phỏng cảm biến IoT và gửi dữ liệu đo lường từ máy Windows. |
+| `generator` | Mô phỏng cảm biến IoT đa tiến trình và gửi dữ liệu đo lường (MQTT hoặc Kafka trực tiếp). |
 | `mqtt-bridge` | Chuyển tiếp thông điệp MQTT vào Kafka. |
-| `storage-consumer` | Tiêu thụ bản ghi Kafka và ghi dữ liệu thô vào Blob Storage. |
-| `spark-processor` | Xử lý dữ liệu đo lường thô và phát hiện bất thường. |
-| `dashboard` | Trực quan hóa bản tổng hợp đã xử lý và thông tin giám sát. |
+| `spark-processor` | Xử lý luồng dữ liệu từ Kafka, ghi Bronze / Silver / Gold, phát hiện bất thường; `maintenance.py` chạy `OPTIMIZE` và `VACUUM`. |
+| `dashboard` | Trực quan hóa các bảng Gold và thông tin giám sát bằng `delta-rs`. |
 
-IoT Hub Bridge và các tệp Terraform liên quan vẫn còn trong repository
-như mã legacy; chúng không thuộc kiến trúc đang hoạt động.
+IoT Hub Bridge, Storage Consumer, Mosquitto và các tệp Terraform của
+kiến trúc v1 vẫn còn trong repository trong các thư mục `legacy`; chúng
+không thuộc kiến trúc đang hoạt động.
 
 ## 6. Cấu hình ứng dụng
 
@@ -330,25 +397,37 @@ Các tham số cấu hình quan trọng bao gồm:
 |---|---|
 | `MQTT_HOST` | Hostname của MQTT broker. |
 | `MQTT_PORT` | Cổng MQTT broker. |
+| `MQTT_SHARE_GROUP` | Tên nhóm Shared Subscription của Bridge (mặc định `iot-bridge`). |
 | `KAFKA_BOOTSTRAP` | Địa chỉ Kafka bootstrap. |
 | `KAFKA_TOPIC` | Tên Kafka topic. |
-| `RAW_CONTAINER` | Container lưu dữ liệu đo lường thô. |
-| `PROCESSED_CONTAINER` | Container lưu dữ liệu đã xử lý. |
-| `ANOMALY_CONTAINER` | Container lưu dữ liệu bất thường. |
-| `PROCESS_INTERVAL` | Khoảng thời gian giữa các lần Spark truy vấn dữ liệu. |
+| `KAFKA_LINGER_MS`, `KAFKA_BATCH_SIZE`, `KAFKA_COMPRESSION_TYPE`, `KAFKA_ACKS` | Tham số Kafka Producer của Bridge và Generator (mặc định 20, 131072, `lz4`, 1). |
+| `GENERATOR_MODE` | `mqtt` (Mode A) hoặc `kafka` (Mode B). |
+| `TARGET_RATE`, `WORKERS`, `SENSOR_COUNT`, `DURATION_SECONDS` | Tốc độ mục tiêu (msg/s), số tiến trình, số cảm biến và thời gian chạy của Generator. |
+| `ANOMALY_RATE`, `CORRUPT_RATE` | Tỷ lệ bản ghi bất thường (0.04) và bản ghi lỗi (0.005) do Generator tạo. |
+| `LAKEHOUSE_BASE_PATH` | Đường dẫn gốc của Lakehouse khi chạy local (ví dụ `/lakehouse`). |
+| `CHECKPOINT_BASE_PATH` | Đường dẫn checkpoint của Spark khi chạy local. |
+| `AZURE_STORAGE_ACCOUNT_NAME`, `AZURE_STORAGE_FILESYSTEM` | Storage Account và filesystem ADLS Gen2 (mặc định `lakehouse`). |
+| `AZURE_AUTH_MODE` | `oauth` hoặc `sas`. |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | Thông tin Service Principal (chế độ `oauth`). |
+| `AZURE_STORAGE_SAS_TOKEN` | SAS Token (chế độ `sas`). |
+| `PROCESS_INTERVAL` | Chu kỳ trigger của Spark Structured Streaming (giây). |
+| `MAX_OFFSETS_PER_TRIGGER` | Số offset Kafka tối đa mỗi micro-batch. |
+| `SPARK_SHUFFLE_PARTITIONS` | Số shuffle partitions của Spark. |
 | `ACTIVE_WINDOW_MINUTES` | Cửa sổ xử lý. |
 | `TEMPERATURE_ALERT_THRESHOLD` | Ngưỡng cảnh báo bất thường về nhiệt độ. |
 | `VIBRATION_ALERT_THRESHOLD` | Ngưỡng cảnh báo bất thường về độ rung. |
+| `VACUUM_RETAIN_HOURS` | Thời gian giữ lại của `VACUUM` (mặc định 24 giờ). |
 
 Cấu hình triển khai thực tế nên được cung cấp thông qua môi trường chạy
 hoặc nền tảng triển khai. Không commit thông tin xác thực thực tế hoặc
 các tệp `.env` dùng cho môi trường production.
 
 `.env.example` dùng các giá trị mặc định cho môi trường local, gồm MQTT
-`localhost:1883` và không bật TLS. Generator chạy trên Windows cần trỏ
-đến địa chỉ Main VM có thể truy cập, dùng MQTT TLS với NodePort `31884`,
-`MQTT_USE_TLS=true` và đường dẫn CA certificate qua `MQTT_CA_CERT`.
-Thông tin MQTT username/password phải được cấp qua môi trường an toàn.
+`localhost:1883` và không bật TLS. Generator chạy ngoài cụm cần trỏ
+đến địa chỉ Public IP của `vm-edge` có thể truy cập, dùng MQTT TLS với
+NodePort `31884`, `MQTT_USE_TLS=true` và đường dẫn CA certificate qua
+`MQTT_CA_CERT`. Thông tin MQTT username/password phải được cấp qua môi
+trường an toàn.
 
 ## 7. Cấu hình xử lý
 
@@ -356,16 +435,23 @@ Cấu hình hiện tại của bản demo sử dụng các giá trị sau:
 
 | Tham số | Giá trị |
 |---|---:|
-| Số lượng cảm biến mô phỏng | 100 |
-| Chu kỳ gửi dữ liệu của cảm biến | 2 giây |
-| Kích thước mỗi lô dữ liệu lưu trữ | 250 bản ghi |
-| Chu kỳ flush dữ liệu lưu trữ | 5 giây |
-| Chu kỳ Spark truy vấn dữ liệu Kubernetes | 10 giây |
-| Chu kỳ Spark truy vấn dữ liệu Compose | 15 giây (mặc định) |
+| Số lượng cảm biến mô phỏng (mặc định Generator) | 1.000 |
+| Tốc độ benchmark | 50 / 5.000 / 15.000 msg/s |
+| Tỷ lệ bản ghi bất thường | 4% |
+| Tỷ lệ bản ghi lỗi (Quarantine) | 0,5% |
+| Số MQTT Bridge | 3 bản sao |
+| Kafka: partitions / replication factor / min ISR | 12 / 3 / 2 |
+| Kafka: thời gian lưu giữ | 2 giờ (`retention.ms=7200000`) |
+| Chu kỳ trigger của Spark (Kubernetes) | 15 giây |
+| Chu kỳ trigger của Spark (Compose local) | 10 giây (mặc định) |
+| `maxOffsetsPerTrigger` | 300.000 |
+| Spark executors | 3 × (2 cores, 4 GiB) |
+| `spark.sql.shuffle.partitions` | 12 |
 | Cửa sổ xử lý hoạt động | 5 phút |
 | Ngưỡng cảnh báo nhiệt độ | 40 |
 | Ngưỡng cảnh báo độ rung | 1.0 |
-| Chu kỳ làm mới dashboard | 5 giây |
+| Chu kỳ `OPTIMIZE` / `VACUUM` | Mỗi giờ; giữ lại 24 giờ |
+| Chu kỳ làm mới dashboard | 10 giây (mặc định, chọn 5–60 giây) |
 
 Các giá trị này có thể cấu hình và điều chỉnh tùy theo khối lượng công
 việc cũng như tài nguyên VM hiện có.
@@ -373,9 +459,10 @@ việc cũng như tài nguyên VM hiện có.
 ## 8. GHCR images và Docker Compose
 
 Workflow CI chạy khi push hoặc pull request vào `main`, hoặc khi được
-kích hoạt thủ công. CI kiểm tra Python và build Docker image cho năm
-service đang hoạt động. CI cũng chạy `terraform fmt`,
-`terraform init -backend=false` và `terraform validate`; không chạy
+kích hoạt thủ công. CI kiểm tra Python và build Docker image cho bốn
+service đang hoạt động. CI cũng chạy `terraform fmt -check -recursive`,
+`terraform init -backend=false` và `terraform validate` cho
+`infra/legacy` và từng stack trong `infra/stacks`; không chạy
 `terraform apply`.
 
 Chỉ sự kiện push lên `main` mới đăng nhập GHCR và publish image. Pull
@@ -388,168 +475,187 @@ request vẫn chạy build nhưng không publish. Các image được gắn tag
 | Generator | `ghcr.io/hoangma404/iot-generator` |
 | MQTT Bridge | `ghcr.io/hoangma404/iot-mqtt-bridge` |
 | Spark Processor | `ghcr.io/hoangma404/iot-spark-processor` |
-| Storage Consumer | `ghcr.io/hoangma404/iot-storage-consumer` |
 
-Generator image được CI build/publish nhưng Generator chạy trên Windows
-và không được triển khai lên Kubernetes. Bốn Deployment ứng dụng trên
-K3s tham chiếu các image sau:
+Generator image được CI build/publish nhưng Generator chạy ngoài
+Kubernetes. Các Deployment ứng dụng trên K3s tham chiếu các image sau:
 
 - MQTT Bridge: `ghcr.io/hoangma404/iot-mqtt-bridge:latest`
-- Storage Consumer: `ghcr.io/hoangma404/iot-storage-consumer:latest`
 - Dashboard: `ghcr.io/hoangma404/iot-dashboard:latest`
 - Spark Processor: `ghcr.io/hoangma404/iot-spark-processor:latest`
+  (dùng chung cho Spark Master, Worker, Driver và CronJob maintenance)
 
 Các Deployment ứng dụng dùng `imagePullPolicy: Always` và pull Secret
-`ghcr-credentials`. CD được kích hoạt thủ công bằng `workflow_dispatch`,
-cho phép chọn target `main` hoặc `spark` và nhập image tag. Job deploy
-chỉ chạy khi workflow được dispatch từ branch `main`; nên ưu tiên tag
-`sha-<commit SHA>` để xác định phiên bản. Target Main chỉ cập nhật MQTT
-Bridge, Storage Consumer và Dashboard; target Spark chỉ cập nhật Spark
-Processor. CD không triển khai Kafka, Mosquitto, Generator hoặc IoT Hub
-Bridge. Terraform apply được thực hiện riêng, không thuộc CD.
+`ghcr-credentials`. EMQX (`emqx/emqx:5.8`) và Kafbat UI dùng image
+upstream với `imagePullPolicy: IfNotPresent`; Kafka do Strimzi Operator
+quản lý.
 
-CD cần các GitHub Actions Secrets `MAIN_VM_HOST`, `SPARK_VM_HOST`,
-`DEPLOY_SSH_USER`, `DEPLOY_SSH_PRIVATE_KEY` và `SSH_KNOWN_HOSTS`.
-Workflow lưu image hiện tại trước khi cập nhật; nếu rollout thất bại,
-nó khôi phục image theo thứ tự ngược lại. Với MQTT Bridge, rollback
-khôi phục image cũ nhưng giữ command đã sửa để chạy đúng file trong
-image.
+**Lưu ý về CD:** `.github/workflows/cd.yml` là workflow thủ công
+(`workflow_dispatch`) được viết cho kiến trúc v1 (hai VM `main` và
+`spark`, cập nhật qua SSH, gồm cả image `iot-storage-consumer`). Workflow
+này chưa được cập nhật cho cụm K3s 7 node và CI không còn build image
+Storage Consumer. Với cụm hiện tại, triển khai bằng `kubectl apply` như
+mô tả ở mục 9. Terraform apply được thực hiện riêng, không thuộc CD.
 
 Để build các image GHCR cục bộ từ thư mục gốc repository:
 
 ``` powershell
 docker build -t ghcr.io/hoangma404/iot-mqtt-bridge:latest .\services\mqtt-bridge
-docker build -t ghcr.io/hoangma404/iot-storage-consumer:latest .\services\storage-consumer
 docker build -t ghcr.io/hoangma404/iot-dashboard:latest .\services\dashboard
 docker build -t ghcr.io/hoangma404/iot-generator:latest .\services\generator
 docker build -t ghcr.io/hoangma404/iot-spark-processor:latest .\services\spark-processor
 ```
 
 Các lệnh trên chỉ build image local; CI là quy trình publish GHCR.
-Kafka (`docker.io/apache/kafka:4.0.0`) và Mosquitto
-(`docker.io/library/eclipse-mosquitto:2`) dùng image upstream với
-`imagePullPolicy: IfNotPresent`.
 
-Hai file Docker Compose là phương án thay thế/tham khảo, không phải cách
-triển khai hiện tại. Chúng tiếp tục tham chiếu image local
-`iot-spark-processor:1.0` cho Spark và `iot-dashboard:production` cho
-Dashboard. Nếu dùng Compose, build các image tương ứng bằng:
+### Chạy toàn bộ pipeline trên máy cục bộ
+
+`docker-compose.local.yml` dựng pipeline thu nhỏ (EMQX, Kafka 1 node,
+MQTT Bridge, Generator, Spark local, Dashboard) và ghi Lakehouse vào thư
+mục `local-lakehouse/` (đã được `.gitignore`):
 
 ``` powershell
-docker build -t iot-spark-processor:1.0 .\services\spark-processor
-docker build -t iot-dashboard:production .\services\dashboard
+docker compose -f docker-compose.local.yml up --build -d
 ```
 
-Đối với Spark processor triển khai độc lập:
+Kafbat UI nằm trong profile `tools`:
 
 ``` powershell
-docker compose -f deployments/docker-compose/spark-compose.yaml config
+docker compose -f docker-compose.local.yml --profile tools up -d
 ```
 
-Đối với dashboard triển khai độc lập:
+| Dịch vụ | Cổng trên máy |
+|---|---|
+| EMQX (MQTT) | `1883` |
+| EMQX Dashboard | `18083` |
+| Kafka (bên ngoài Docker) | `9092` |
+| Kafbat UI (profile `tools`) | `8088` |
+| Streamlit Dashboard | `2006` (đổi bằng `DASHBOARD_PORT`; container dùng `8501`) |
+
+Trong cấu hình local, Generator mặc định dùng 50 cảm biến, chu kỳ gửi
+2 giây. Để bắn tải lớn hơn, chạy Generator trực tiếp:
 
 ``` powershell
-docker compose -f deployments/docker-compose/dashboard-compose.yaml config
+python services\generator\data_generator.py --mode mqtt --rate 5000 --sensors 1000 --duration 60
 ```
 
-Các lệnh này dùng để kiểm tra tính hợp lệ của cấu hình Compose; chúng
-không khởi chạy container.
+Hai file Docker Compose của kiến trúc v1 (Spark và Dashboard) được giữ
+tại `deployments/legacy-docker-compose/` để tham khảo, không phải cách
+triển khai hiện tại.
 
 ## 9. Triển khai Kubernetes
 
-Main VM và Spark VM là hai cụm K3s riêng biệt. Chọn/kết nối đúng
-`kubectl` context và xác nhận nó trước mỗi thao tác. Tạo namespace
-`iot-streaming` riêng trên từng cụm; không áp dụng toàn bộ thư mục
-`deployments/kubernetes` lên một VM.
+Toàn bộ workload chạy trên **một cụm K3s** gồm `vm-edge` (Server,
+`workload=edge`), 3 VM Kafka (`workload=kafka`) và 3 VM Spark
+(`workload=spark`). Các Agent được gắn taint
+`workload=<role>:NoSchedule`. Chạy các lệnh `kubectl` trên `vm-edge` hoặc
+với context đã được xác minh (`kubectl config current-context`).
 
-### Main VM
+### Dựng cụm K3s
 
-1. Chọn context của Main VM, xác nhận context, rồi tạo namespace:
+1. Tạo hạ tầng bằng Terraform (mục 10), rồi cài K3s Server trên
+   `vm-edge`:
 
-   ``` powershell
-   kubectl config current-context
-   kubectl apply -f .\deployments\kubernetes\namespace.yaml
+   ``` bash
+   sudo bash deployments/k3s/install-server.sh --node-ip <EDGE_PRIVATE_IP> --tls-san <EDGE_PUBLIC_IP>
    ```
 
-2. Trong cùng context Main VM, triển khai Kafka từ
-   `kafka\kafka.yaml`. Tệp này khai báo Service, PVC và Kafka StatefulSet.
-   Tiếp theo, tạo ConfigMap và Services Mosquitto bằng
-   `mosquitto\config-and-services.yaml`, rồi tạo PVC Mosquitto riêng từ
-   `mosquitto\pvc.yaml`:
+2. Trên mỗi VM còn lại, join cụm với vai trò `kafka` hoặc `spark`. Với
+   VM Kafka, script cũng format và mount Data Disk 64 GB vào
+   `/mnt/kafka-data`:
 
-   ``` powershell
-   kubectl apply -f .\deployments\kubernetes\kafka\kafka.yaml
-   kubectl apply -f .\deployments\kubernetes\mosquitto\config-and-services.yaml
-   kubectl apply -f .\deployments\kubernetes\mosquitto\pvc.yaml
+   ``` bash
+   sudo bash deployments/k3s/install-agent.sh --role kafka --server-ip <EDGE_PRIVATE_IP> --token <K3S_TOKEN>
+   sudo bash deployments/k3s/install-agent.sh --role spark --server-ip <EDGE_PRIVATE_IP> --token <K3S_TOKEN>
    ```
 
-3. Trước khi triển khai Mosquitto, cần cung cấp Secret
-   `mosquitto-runtime` với các key `passwordfile`, `ca.crt`,
-   `server.crt` và `server.key`. Secret này không được tạo trong
-   repository. Không đưa password, certificate hoặc private key vào
-   repository.
-4. Triển khai Mosquitto từ `mosquitto\deployment.yaml`. Sau khi MQTT và
-   Kafka sẵn sàng, triển khai các Deployment MQTT bridge,
-   Storage Consumer và Dashboard bằng các manifest tương ứng.
-   `mqtt-bridge\deployment.yaml` cần Secret
-   `mqtt-bridge-credentials` với các key
-   `MQTT_BRIDGE_USERNAME` và `MQTT_BRIDGE_PASSWORD`. Các Deployment dùng
-   GHCR cũng cần Secret `ghcr-credentials` trong namespace
-   `iot-streaming`; các Secret này phải được cung cấp trước khi deploy.
-   Lệnh trong MQTT Bridge manifest là
-   `python -u mqtt_to_kafka.py`, khớp với Dockerfile. Chỉ sau khi đã
-   cung cấp prerequisite, áp dụng lần lượt:
+3. Xác nhận đủ 7 node `Ready`:
 
-   ``` powershell
-   kubectl apply -f .\deployments\kubernetes\mosquitto\deployment.yaml
-   kubectl apply -f .\deployments\kubernetes\mqtt-bridge\deployment.yaml
-   kubectl apply -f .\deployments\kubernetes\storage-consumer\deployment.yaml
-   kubectl apply -f .\deployments\kubernetes\dashboard\deployment.yaml
+   ``` bash
+   kubectl get nodes --show-labels
+   ```
+
+### Triển khai ứng dụng
+
+1. Tạo namespace và StorageClass cho Kafka:
+
+   ``` bash
+   kubectl apply -f deployments/kubernetes/base/namespace.yaml
+   kubectl apply -f deployments/kubernetes/base/kafka-local-storageclass.yaml
+   ```
+
+2. Tạo các Secret trong namespace `iot-streaming`. Secret không được tạo
+   trong repository; xem `deployments/kubernetes/base/secrets-template.yaml`
+   cho `adls-credentials` (OAuth hoặc SAS) và `ghcr-credentials`.
+   `mqtt-bridge-credentials` cần hai key `MQTT_BRIDGE_USERNAME` và
+   `MQTT_BRIDGE_PASSWORD`. Không đưa password, token hoặc client secret
+   vào repository.
+3. Cài Strimzi Operator, rồi triển khai Kafka 3 node, topic và Kafbat UI.
+   Manifest `kafka.yaml` yêu cầu Strimzi theo dõi namespace
+   `iot-streaming`:
+
+   ``` bash
+   kubectl create -f "https://strimzi.io/install/latest?namespace=iot-streaming" -n iot-streaming
+   kubectl apply -f deployments/kubernetes/kafka/kafka.yaml
+   kubectl apply -f deployments/kubernetes/kafka/kafka-topic.yaml
+   kubectl apply -f deployments/kubernetes/kafka/kafbat-ui.yaml
+   ```
+
+4. Triển khai EMQX, sau đó MQTT Bridge (3 bản sao). Service
+   `emqx-tls` mở cổng `8883` qua NodePort `31884`:
+
+   ``` bash
+   kubectl apply -f deployments/kubernetes/emqx/emqx.yaml
+   kubectl apply -f deployments/kubernetes/mqtt-bridge/deployment.yaml
+   ```
+
+5. Triển khai cụm Spark (Master, 3 Worker, Driver) và CronJob
+   maintenance. Nên áp dụng Master và Worker trước Driver:
+
+   ``` bash
+   kubectl apply -f deployments/kubernetes/spark/spark-master.yaml
+   kubectl apply -f deployments/kubernetes/spark/spark-worker.yaml
+   kubectl apply -f deployments/kubernetes/spark/spark-driver.yaml
+   kubectl apply -f deployments/kubernetes/spark/spark-maintenance-cronjob.yaml
+   ```
+
+6. Triển khai Dashboard:
+
+   ``` bash
+   kubectl apply -f deployments/kubernetes/dashboard/deployment.yaml
    ```
 
    Service Dashboard khai báo NodePort `32006` và container port `8501`.
-   Terraform hiện khai báo rule NSG cho cổng `2006`; xác minh NSG,
+   Stack Terraform Sub 1 mở các cổng `22`, `31884` và `32006` trên NSG
+   của `vm-edge` cho các CIDR trong `allowed_client_cidrs`; xác minh NSG,
    firewall và đường truy cập trước khi dựa vào truy cập từ bên ngoài VM.
-   Không khẳng định NodePort `32006` đã được mở ở Azure.
 
-### Spark VM
+Spark UI và Kafbat UI không được mở ra Internet; truy cập qua SSH port
+forwarding hoặc `kubectl port-forward`:
 
-1. Chuyển sang context Spark VM và xác nhận context.
-2. Tạo namespace `iot-streaming` trên cụm Spark VM bằng
-   `namespace.yaml`; cung cấp Secret `ghcr-credentials` trong namespace
-   để K3s có thể pull image riêng tư:
+``` bash
+kubectl -n iot-streaming port-forward svc/spark-master 8080:8080
+kubectl -n iot-streaming port-forward svc/kafbat-ui 8088:8080
+```
 
-   ``` powershell
-   kubectl apply -f .\deployments\kubernetes\namespace.yaml
-   ```
-
-3. Triển khai riêng `spark\deployment.yaml`, dùng GHCR image và tag đang
-   được khai báo trong manifest:
-
-   ``` powershell
-   kubectl apply -f .\deployments\kubernetes\spark\deployment.yaml
-   ```
-
-   Manifest đặt limit CPU 3 cores, bộ nhớ 10 GiB và
-   `PROCESS_INTERVAL=10`.
-
-Không chạy Generator trên VM/Kubernetes. Generator tiếp tục chạy trên
-máy Windows của người dùng và kết nối Mosquitto qua MQTT TLS. Trình tự
-trên phản ánh quan hệ namespace, cấu hình, Secret/PVC và các dịch vụ
-được khai báo; cần xác nhận image, quyền Managed Identity/RBAC và các
-prerequisite bên ngoài trước khi triển khai workload.
+Không chạy Generator trong Kubernetes. Trình tự trên phản ánh quan hệ
+namespace, cấu hình, Secret/PVC và các dịch vụ được khai báo; cần xác
+nhận image, quyền truy cập ADLS Gen2 và các prerequisite bên ngoài trước
+khi triển khai workload. Các manifest Mosquitto và Storage Consumer của
+kiến trúc v1 nằm trong `deployments/kubernetes/legacy-*` và không được
+áp dụng cho cụm hiện tại.
 
 ## 10. Quản lý hạ tầng bằng Terraform
 
 Terraform quản lý lớp hạ tầng Azure, bao gồm:
 
--   Resource Group.
--   Virtual Network và subnet.
--   Network Security Group và các quy tắc bảo mật.
--   Network interface và địa chỉ IP công khai.
--   Main VM và Spark VM.
--   Storage Account và các Blob container.
--   Managed Identity và các phân quyền RBAC.
+-   Resource Group cho từng Subscription.
+-   Virtual Network và subnet (module `vnet`).
+-   Network Security Group, các quy tắc bảo mật và IP công khai.
+-   Network interface, 8 máy ảo và Data Disk của Kafka (module `vm-node`).
+-   Lịch Auto-Shutdown hằng ngày lúc 23:00 cho từng VM.
+-   Storage Account ADLS Gen2, filesystem `lakehouse` và Lifecycle Policy
+    (module `adls-lakehouse`).
+-   VNet Peering giữa 4 VNet (stack `network-peering`).
 
 CI chỉ kiểm tra định dạng và tính hợp lệ của Terraform. CI/CD không chạy
 `terraform apply`; thao tác apply được thực hiện riêng sau khi xem xét
@@ -567,17 +673,25 @@ Cài đặt:
 Bạn cũng cần có Azure subscription, quyền quản lý các tài nguyên cần
 thiết và SSH public key.
 
-`backend.tf` cấu hình remote state trong Storage Account
-`stiotstreaming2026`, container `terraform-state`. Container backend
-này cần sẵn có trước khi `terraform init`; `storage.tf` khai báo ba
-container dữ liệu ứng dụng, không khai báo container state.
+Mỗi stack trong `infra/stacks` dùng state cục bộ (không khai báo remote
+backend); `*.tfstate`, `*.tfvars` và thư mục `.terraform/` được loại trừ
+khỏi Git. Chạy kiểm tra `scripts/check-student-subs.ps1` trên từng tài
+khoản trước khi triển khai để xác nhận Tenant, Region và quota SKU.
 
 ### Khởi tạo và kiểm tra
+
+Chạy lần lượt cho `sub1-edge-lakehouse`, `sub2-kafka-ab`,
+`sub3-kafka-c-spark-1` và `sub4-spark-23`, mỗi stack bằng tài khoản
+Azure của Subscription tương ứng; cuối cùng chạy `network-peering`. Sao
+chép `terraform.tfvars.example` thành `terraform.tfvars` và điền giá trị
+thật trước khi `plan`.
 
 ``` powershell
 az login
 
 az account show --output table
+
+cd infra\stacks\sub1-edge-lakehouse
 
 terraform init
 
@@ -619,155 +733,207 @@ xóa hoặc thay thế tài nguyên.
 
 ### Quản lý IP động của máy khách
 
-Script `update-my-ip.ps1` cập nhật cấu hình IP máy khách được phép truy
-cập và tạo một Terraform plan.
+Script `scripts/update-my-ip.ps1` cập nhật quy tắc IP được phép trên
+`vm-edge-nsg` (Sub 1) bằng địa chỉ IPv4 công khai hiện tại của bạn.
 
 Chạy:
 
 ``` powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
-.\update-my-ip.ps1
+.\scripts\update-my-ip.ps1 -SubscriptionId "<SUB1_ID>"
 ```
 
-Script không tự động thực thi `terraform apply`. Hãy xem xét plan được
-tạo ra trước khi apply.
+Script gọi `az network nsg rule update` trực tiếp và không chạy
+Terraform. Hãy cập nhật `allowed_client_cidrs` trong `terraform.tfvars`
+tương ứng để lần `terraform apply` sau không ghi đè quy tắc này.
 
-### Các tệp Terraform
+### Các thành phần Terraform
 
-| Tệp | Trách nhiệm |
+| Đường dẫn | Trách nhiệm |
 |---|---|
-| `backend.tf` | Cấu hình remote Terraform state. |
-| `main.tf` | Resource Group. |
-| `versions.tf` | Các ràng buộc phiên bản Terraform và provider. |
-| `providers.tf` | Cấu hình AzureRM provider. |
-| `variables.tf` | Các biến đầu vào và quy tắc kiểm tra. |
-| `network.tf` | Networking, NSG, IP công khai và NIC. |
-| `compute.tf` | Máy ảo. |
-| `storage.tf` | Storage Account và Blob container ứng dụng. |
-| `access.tf` | Managed Identity và các phân quyền RBAC. |
-| `iot-hub.tf` | **Legacy:** còn khai báo Azure IoT Hub trong Terraform. |
-| `iot-hub-access.tf` | **Legacy:** Shared Access Policy cho IoT Hub. |
+| `infra/modules/vnet` | VNet và subnet theo CIDR riêng của từng Subscription. |
+| `infra/modules/vm-node` | VM, NIC, NSG, IP công khai (tùy chọn), Data Disk và Auto-Shutdown. |
+| `infra/modules/adls-lakehouse` | Storage Account ADLS Gen2, filesystem và Lifecycle Policy. |
+| `infra/stacks/sub1-edge-lakehouse` | `vm-edge`, `vm-loadgen` và ADLS Gen2. |
+| `infra/stacks/sub2-kafka-ab` | `vm-kafka-1`, `vm-kafka-2` và 2 Data Disk. |
+| `infra/stacks/sub3-kafka-c-spark-1` | `vm-kafka-3`, `vm-spark-1` và 1 Data Disk. |
+| `infra/stacks/sub4-spark-23` | `vm-spark-2`, `vm-spark-3`. |
+| `infra/stacks/network-peering` | VNet Peering full-mesh giữa 4 VNet. |
+| `infra/legacy` | **Legacy:** Terraform của kiến trúc v1, gồm cả Azure IoT Hub (`iot-hub.tf`, `iot-hub-access.tf`). |
 
 ## 11. Các lưu ý về bảo mật
 
 Dự án áp dụng các biện pháp bảo mật sau:
 
 -   Xác thực SSH sử dụng public key.
--   Quyền truy cập SSH được giới hạn bằng các quy tắc Network Security
-    Group.
--   MQTT sử dụng cơ chế xác thực và quyền truy cập topic dựa trên ACL.
--   Truy cập MQTT từ bên ngoài sử dụng TLS.
--   Azure Managed Identity và RBAC được cấu hình để VM truy cập Blob
-    Storage.
--   Azure RBAC kiểm soát quyền truy cập Storage.
--   Shared Key Authorization của Storage Account đã bị vô hiệu hóa.
--   Lưu lượng truy cập Storage sử dụng HTTPS.
+-   Quyền truy cập SSH và các cổng NodePort được giới hạn bằng các quy
+    tắc Network Security Group theo `allowed_client_cidrs`.
+-   Chỉ `vm-edge` có Public IP; các VM Kafka và Spark chỉ có địa chỉ
+    riêng, truy cập qua `vm-edge` làm SSH Jump Host.
+-   Truy cập MQTT từ bên ngoài sử dụng TLS (cổng `8883`, NodePort
+    `31884`).
+-   Spark và Dashboard truy cập ADLS Gen2 bằng Service Principal (OAuth2)
+    hoặc SAS Token lưu trong K8s Secret `adls-credentials`.
+-   Storage Account yêu cầu TLS tối thiểu `TLS1_2` và lưu lượng truy cập
+    Storage sử dụng HTTPS.
 -   Terraform state, các tệp biến và plan đã lưu được loại trừ khỏi Git.
 -   Không được commit private key, certificate, password hoặc các tệp
     môi trường production.
 
-**Quan trọng:** Cấu hình Mosquitto tham chiếu đến các tệp dùng khi chạy
-như `passwordfile` và TLS certificate. Các tệp này phải được cung cấp an
-toàn trên VM đích và được cố ý không đưa vào repository.
+**Quan trọng:** Manifest EMQX trong repository không khai báo cấu hình
+xác thực hay ACL cho MQTT. Cần cấu hình xác thực và quyền truy cập topic
+trên EMQX (ví dụ qua EMQX Dashboard) và cung cấp thông tin đăng nhập qua
+Secret `mqtt-bridge-credentials`; không đưa password hoặc certificate vào
+repository.
 
-Các file Terraform IoT Hub còn lại là legacy, không thuộc kiến trúc hoạt
-động. Chúng vẫn khai báo local authentication và public network access;
-hãy review riêng trước khi tạo hoặc áp dụng Terraform plan. Điều này
-không xác nhận trạng thái của bất kỳ IoT Hub resource nào trên Azure.
+Biến `shared_access_key_enabled` của Storage Account mặc định là `true`
+để hỗ trợ phương án SAS; hãy đặt `false` nếu chỉ dùng OAuth.
+
+Các file Terraform IoT Hub còn lại trong `infra/legacy` là legacy, không
+thuộc kiến trúc hoạt động. Chúng vẫn khai báo local authentication và
+public network access; hãy review riêng trước khi tạo hoặc áp dụng
+Terraform plan. Điều này không xác nhận trạng thái của bất kỳ IoT Hub
+resource nào trên Azure.
 
 ## 12. Quản lý chi phí
 
-Có thể deallocate các máy ảo Azure khi nền tảng không được sử dụng.
+Các VM được thiết kế để chỉ bật khi làm việc. Dùng script để kiểm tra,
+bật và tắt đồng loạt cả 8 VM trên 4 Subscription (sao chép
+`scripts/cluster-nodes.example.json` thành `scripts/cluster-nodes.json`
+và điền 4 Subscription ID thật; tệp này được `.gitignore`):
 
-Deallocate Main VM:
+``` powershell
+.\scripts\cluster-power.ps1 -Action status
+.\scripts\cluster-power.ps1 -Action start
+.\scripts\cluster-power.ps1 -Action stop
+.\scripts\cluster-power.ps1 -Action start -IncludeLoadGen:$false
+```
+
+`-Action stop` gọi `az vm deallocate`. Không dùng `sudo shutdown` trên
+VM vì cách này không dừng chi phí tính toán. Mỗi VM cũng có lịch
+Auto-Shutdown hằng ngày lúc 23:00 (múi giờ `SE Asia Standard Time`) do
+Terraform tạo.
+
+Có thể deallocate từng máy ảo riêng lẻ khi nền tảng không được sử dụng.
+
+Deallocate một VM:
 
 ``` powershell
 az vm deallocate `
   --resource-group <RESOURCE_GROUP> `
-  --name <MAIN_VM_NAME>
+  --name <VM_NAME>
 ```
 
-Deallocate Spark VM:
-
-``` powershell
-az vm deallocate `
-  --resource-group <RESOURCE_GROUP> `
-  --name <SPARK_VM_NAME>
-```
-
-Khởi động lại các máy ảo khi cần:
+Khởi động lại máy ảo khi cần:
 
 ``` powershell
 az vm start `
   --resource-group <RESOURCE_GROUP> `
-  --name <MAIN_VM_NAME>
-```
-
-``` powershell
-az vm start `
-  --resource-group <RESOURCE_GROUP> `
-  --name <SPARK_VM_NAME>
+  --name <VM_NAME>
 ```
 
 Deallocate VM sẽ dừng chi phí tính toán của máy ảo, nhưng disk, storage,
 public IP và các tài nguyên liên quan khác vẫn có thể tiếp tục phát sinh
 chi phí.
 
-Luôn kiểm tra thông tin chi phí và mức sử dụng thực tế trên Azure.
+Các nguyên tắc giữ chi phí trong ngân sách Azure for Students:
 
-## 13. Phạm vi dự án và trạng thái triển khai
+-   Chỉ gắn một Public IP duy nhất trên `vm-edge`.
+-   Không tạo Azure NAT Gateway, Azure VPN Gateway, Premium SSD hay Azure
+    Databricks.
+-   Lifecycle Policy của ADLS Gen2 tự xóa dữ liệu cũ sau 7 ngày.
+-   Chỉ bật `vm-loadgen` khi chạy benchmark.
+
+Bản dự toán trong `plan.md` ước tính khoảng 41 USD cho 35 giờ bật cụm
+trong một tuần (khoảng 359/400 USD credit còn lại); đây là số ước tính,
+không phải chi phí thực tế. Luôn kiểm tra thông tin chi phí và mức sử
+dụng thực tế trên Azure.
+
+## 13. Benchmark và kiểm thử chịu lỗi
+
+Nhóm thực hiện 4 bài kiểm thử ở Mode A (MQTT) bằng
+`scripts/run-benchmark.ps1` (hoặc `run-benchmark.sh`), mỗi mốc kéo dài
+60 giây. Số liệu dưới đây được lấy từ
+[docs/benchmark-report.md](docs/benchmark-report.md), kèm ảnh Dashboard,
+Kafbat UI và Spark UI:
+
+| Mốc | Target (msg/s) | Throughput thực tế | Spark Batch Duration | Freshness Lag | Lỗi xử lý |
+|---|---:|---|---:|---:|---:|
+| Baseline | 50 | ~50 msg/s | 7.43 s | 7.70 s | 3 |
+| Medium Load | 5.000 | ~6.400 msg/s | 11.32 s | 11.54 s | 367 |
+| High Load | 15.000 | Generator 15.100 msg/s; pipeline 12.455 rec/s | 23.97 s | 69.69 s | 1.456 |
+| Kafka Failover | 15.000 | Quanh 15.000 (theo Dashboard) | Batch cuối 19.78 s, đỉnh khoảng 65 s | 159.10 s | - |
+
+Ở mốc Failover, `vm-kafka-2` được tắt nóng khi đang bắn tải; Dashboard
+ghi nhận chất lượng dữ liệu 99,49%.
+
+Chạy benchmark từ `vm-loadgen` (các mốc `50`, `5k`, `15k`; script còn
+hỗ trợ `25k`, `40k` và Mode B nhưng nhóm không đưa vào phạm vi báo cáo):
+
+``` powershell
+.\scripts\run-benchmark.ps1 -MqttHost <EDGE_PRIVATE_IP> -KafkaBootstrap <EDGE_PRIVATE_IP>:30094 -DurationSeconds 60
+.\scripts\run-benchmark.ps1 -Tier 15k -DurationSeconds 180 -MqttHost <EDGE_PRIVATE_IP>
+```
+
+Script ghi log từng mốc kèm `summary.csv` và `summary.md`.
+
+## 14. Phạm vi dự án và trạng thái triển khai
 
 Repository hiện chứa:
 
--   Cấu hình hạ tầng Terraform.
--   Năm dịch vụ ứng dụng đang hoạt động cùng Dockerfile tương ứng.
--   Source code, Terraform và test files legacy liên quan đến IoT Hub;
-    chúng không thuộc luồng dữ liệu, CI build matrix hoặc CD hiện tại.
--   Cấu hình Mosquitto broker và các quy tắc ACL.
--   Kubernetes manifests cho namespace, Kafka, Mosquitto, MQTT bridge,
-    Storage Consumer, Spark Processor và Dashboard.
--   Cấu hình Docker Compose cho Spark processor và dashboard.
+-   Cấu hình hạ tầng Terraform theo module và 4 stack Subscription, cùng
+    stack VNet Peering.
+-   Bốn dịch vụ ứng dụng đang hoạt động cùng Dockerfile tương ứng.
+-   Source code, Terraform và test files legacy của kiến trúc v1 (IoT
+    Hub, Storage Consumer, Mosquitto); chúng không thuộc luồng dữ liệu,
+    CI build matrix hoặc kiến trúc hiện tại.
+-   Script bootstrap K3s và WireGuard dự phòng.
+-   Kubernetes manifests cho namespace, StorageClass, Kafka (Strimzi),
+    Kafbat UI, EMQX, MQTT Bridge, Spark (Master, Worker, Driver,
+    maintenance CronJob) và Dashboard.
+-   Cấu hình `docker-compose.local.yml` cho môi trường phát triển cục bộ.
+-   Script vận hành và benchmark, báo cáo LaTeX trong `Report/`.
 -   Các tệp ví dụ biến môi trường và các quy tắc loại trừ nhằm bảo vệ dữ
     liệu trong Git.
 
-Kiến trúc hiện tại đặt Generator trên máy Windows của người dùng; Main
-VM chạy K3s với Mosquitto, MQTT-to-Kafka Bridge, Kafka single broker
-với 3 partitions, Storage Consumer và Streamlit Dashboard trong
-namespace `iot-streaming`. Spark VM chạy K3s riêng và Spark Processor
-trong namespace cùng tên. Azure Storage Account
-`stiotstreaming2026` dùng các container `iot-raw`, `iot-processed` và
-`iot-anomalies`; Shared Key Authorization bị tắt, các workload truy cập
-qua System-assigned Managed Identity, Microsoft Entra ID và RBAC.
+Kiến trúc hiện tại đặt Generator trên `vm-loadgen`; `vm-edge` chạy K3s
+Server với EMQX, 3 bản sao MQTT-to-Kafka Bridge, Dashboard và Kafbat UI
+trong namespace `iot-streaming`. Kafka 3 node KRaft (12 partitions,
+`replication.factor=3`) chạy trên 3 VM `workload=kafka`; Spark Standalone
+(1 Master, 3 Worker, 1 Driver) chạy trên 3 VM `workload=spark` và ghi
+các bảng Delta Bronze / Silver / Gold vào filesystem `lakehouse` của ADLS
+Gen2.
 
-CI kiểm tra và build năm service đang hoạt động; chỉ push lên `main`
+Hạn chế đã ghi nhận:
+
+-   Ở mức tải khoảng 15.000 msg/s, Spark Batch Duration vượt chu kỳ xử
+    lý 15 giây và Freshness Lag tăng (pipeline đạt 12.455 rec/s so với
+    mục tiêu 15.000); mục tiêu 15.000 msg/s chưa được đáp ứng ổn định.
+-   Báo cáo benchmark chưa ghi số liệu đối chiếu bản ghi mất hoặc trùng
+    sau bài kiểm thử Kafka Failover.
+-   Dự án không khẳng định exactly-once đầu-cuối (Producer `acks=1`, Spark
+    đọc Kafka với `failOnDataLoss=false`).
+-   Workflow CD chưa được cập nhật cho cụm K3s 7 node (xem mục 8).
+-   Manifest EMQX chưa khai báo xác thực/ACL (xem mục 11).
+-   Dashboard không phải thành phần HA; cụm K3s chỉ có một Server.
+
+CI kiểm tra và build bốn service đang hoạt động; chỉ push lên `main`
 mới publish image lên GHCR. CI có Terraform fmt/init/validate nhưng
-không apply. CD chạy thủ công qua GitHub Actions, chọn Main hoặc Spark
-cùng image tag; Terraform apply là quy trình riêng.
-
-Các manifest Kubernetes hiện được quản lý trong repository. PVC
-`mosquitto-data` có manifest riêng trong `mosquitto\pvc.yaml`; các Secret
-runtime (`mosquitto-runtime`, `mqtt-bridge-credentials` và
-`ghcr-credentials`) cần được cung cấp an toàn ngoài repository. Docker
-Compose cho Spark và Dashboard vẫn được giữ như phương án thay
-thế/tham khảo, không mô tả triển khai hiện tại.
+không apply; Terraform apply là quy trình riêng. Các Secret runtime
+(`adls-credentials`, `ghcr-credentials` và `mqtt-bridge-credentials`)
+cần được cung cấp an toàn ngoài repository.
 
 Tài liệu chi tiết:
 
-- [Kiến trúc hệ thống](docs/architecture.md)
-- [Triển khai Kubernetes](docs/kubernetes-deployment.md)
-- [CI/CD](docs/ci-cd.md)
-- [Vận hành và khắc phục sự cố](docs/operations.md)
+- [Kiến trúc Spark và Lakehouse Medallion](docs/lakehouse-medallion.md)
+- [Hạ tầng 4 Subscription, mạng và cụm K3s](docs/multi-sub-networking.md)
+- [Báo cáo Benchmark](docs/benchmark-report.md)
+- [Kế hoạch dự án](plan.md) và [Phân công công việc](phan_viec.md)
+- Tài liệu của kiến trúc v1 (legacy):
+  [Kiến trúc](docs/architecture.md),
+  [Triển khai Kubernetes](docs/kubernetes-deployment.md),
+  [CI/CD](docs/ci-cd.md),
+  [Vận hành và khắc phục sự cố](docs/operations.md)
 
-Trạng thái mô tả trong README phản ánh source, manifests và workflows
-trong repository; không thay thế việc xác minh trạng thái runtime trên
-Azure.
 
-------------------------------------------------------------------------
-
-**Dự án:** Nền tảng truyền dữ liệu IoT trên Azure\
-**Nhà cung cấp đám mây:** Microsoft Azure\
-**Hạ tầng dưới dạng mã:** Terraform\
-**Môi trường chạy hiện tại:** K3s trên Main VM và Spark VM\
-**Phương án thay thế/tham khảo:** Docker Compose\
-**Xử lý dữ liệu:** Apache Kafka và PySpark
