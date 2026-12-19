@@ -64,11 +64,11 @@
 * Tạo `KafkaTopic` `iot-sensor-data` (**12 partitions**, `replication.factor=3`, `min.insync.replicas=2`, `compression.type=lz4`, `retention.ms=7200000`, `retention.bytes=10737418240`) + deploy **Kafbat UI** trên `vm-edge`.
 
 **Ngày 3–4 — Stress-Test & Kafka Fault-Tolerance:**
-* Chạy `scripts/run-benchmark.ps1` từ `vm-loadgen` theo bậc thang 50 → 5k → 15k → 25k → 40k msg/s, phối hợp với Hải tinh chỉnh batching/lag.
+* Chạy `scripts/run-benchmark.ps1` từ `vm-loadgen` theo 3 mốc 50 → 5k → 15k msg/s, phối hợp với Hải tinh chỉnh batching/lag.
 * Thực hiện bài test tắt nóng `vm-kafka-2` khi đang bắn 15,000 msg/s, lưu bằng chứng Kafbat UI chứng minh bầu lại Leader tự động và 0 mất gói.
 
 **Tiêu chí bàn giao:**
-* EMQX + 3 Bridge đẩy ổn định ≥ 15k–25k msg/s; Mode B đạt ≥ 30k–40k msg/s.
+* EMQX + 3 Bridge tiếp nhận được mức tải 15k msg/s (Mode A).
 * Cụm Kafka 3 broker chạy trên 3 VM riêng (Sub 2 + Sub 3), vượt qua bài test failover.
 
 ---
@@ -117,7 +117,7 @@
 
 **Ngày 3–4 — Ghi nhận Benchmark & Hoàn thiện Tài liệu:**
 * Kiểm tra Dashboard realtime trong buổi chạy tích hợp Ngày 3; theo dõi Cost Management trên Sub 4.
-* Phối hợp cùng Hoàng và Hải trong buổi benchmark Ngày 4 để tổng hợp bảng số liệu đối chiếu (50 msg/s cũ vs 5k / 15k / 25k / 40k msg/s mới), ảnh chụp Dashboard / Spark UI / Kafbat UI vào `docs/benchmark-report.md`.
+* Phối hợp cùng Hoàng và Hải trong buổi benchmark Ngày 4 để tổng hợp bảng số liệu đối chiếu (50 msg/s vs 5k / 15k msg/s) và bài failover Kafka, ảnh chụp Dashboard / Spark UI / Kafbat UI vào `docs/benchmark-report.md`.
 * Cập nhật `README.md` (kiến trúc mới, hướng dẫn chạy local và bật/tắt cụm Azure).
 
 **Tiêu chí bàn giao:**

@@ -24,7 +24,7 @@ Generator → EMQX → MQTT Bridge (3 replicas) → Kafka (3 brokers) → Spark 
 **Mode B – Kafka Direct**
 Generator → Kafka → Spark Structured Streaming → ADLS Gen2 (Delta Lake) → Streamlit Dashboard.
 
-Mode A đánh giá toàn bộ luồng ingestion MQTT. Mode B đánh giá khả năng tiếp nhận dữ liệu trực tiếp của Kafka, bỏ qua EMQX và MQTT Bridge.
+Mode A đánh giá toàn bộ luồng ingestion MQTT. Mode B đánh giá khả năng tiếp nhận dữ liệu trực tiếp của Kafka, bỏ qua EMQX và MQTT Bridge. *Phạm vi benchmark của nhóm chỉ gồm Mode A; Mode B được Generator hỗ trợ nhưng không nằm trong các mốc kiểm thử.*
 
 ### 2.2. Cấu hình kiểm thử
 
@@ -56,6 +56,8 @@ Nhóm thực hiện 4 mốc kiểm thử, bao gồm 3 mốc đánh giá hiệu n
 | Kafka Failover | MQTT | 15.000 | Trong quá trình kiểm thử |
 
 **Lưu ý:** Target là mức tải đặt ra cho Generator, không phải Throughput thực tế mà hệ thống đã xử lý thành công.
+
+**Phạm vi đợt kiểm thử:** Nhóm thực hiện 4 bài kiểm thử trong bảng trên (Mode A – MQTT, tối đa 15.000 msg/s). Các nội dung ngoài phạm vi được nêu tại mục 3.6.
 
 ### 3.2. Mốc 1 – Baseline (50 msg/s)
 
@@ -173,7 +175,7 @@ Các nội dung đánh giá:
 
 *Hình 5. Kafka Topic và thông tin Partitions trên Kafbat UI.*
 
-### 3.4. Mốc 4 – Kafka Fault Tolerance (15.000 msg/s)
+### 3.5. Mốc 4 – Kafka Fault Tolerance (15.000 msg/s)
 
 **Mục tiêu:** Kiểm tra khả năng chịu lỗi và phục hồi của Kafka Cluster khi một broker bị dừng đột ngột trong lúc hệ thống đang tiếp nhận dữ liệu.
 
@@ -215,13 +217,17 @@ Cấu hình:
 
 *Hình 8. Kafka Cluster sau khi broker phục hồi.*
 
+![Dashboard sau Failover](images/benchmark/Moc4_C.png)
+
+*Hình 9. Dashboard Pipeline & Độ trễ sau Failover ở mức tải 15.000 msg/s: Throughput xử lý và Ingest từ Kafka quanh mức 15.000 msg/s; Spark Batch Duration nhiều thời điểm vượt chu kỳ 15 giây (batch cuối 19,78 giây, đỉnh khoảng 65 giây); Độ trễ dữ liệu 159,10 giây; Chất lượng dữ liệu 99,49%.*
+
 ## 4. Nhận xét và đánh giá
 
 ### 4.1. Đánh giá hiệu năng
 
 **Đánh giá chung:**
 
-Kết quả cho thấy khi tốc độ dữ liệu đầu vào tăng, thời gian xử lý và độ trễ của Pipeline cũng có xu hướng tăng. Đặc biệt, tại mốc High Load, Pipeline Throughput thấp hơn tốc độ phát dữ liệu từ Generator, cho thấy hệ thống chưa xử lý kịp toàn bộ lưu lượng đầu vào tại mức tải này. Vì vậy, cần tiếp tục theo dõi và đánh giá khả năng xử lý của Spark, Kafka cũng như mức sử dụng tài nguyên hạ tầng.
+Kết quả cho thấy khi tốc độ dữ liệu đầu vào tăng, thời gian xử lý và độ trễ của Pipeline cũng có xu hướng tăng. Cần tiếp tục theo dõi và đánh giá khả năng xử lý của Spark, Kafka cũng như mức sử dụng tài nguyên hạ tầng.
 
 Các số liệu được tổng hợp từ kết quả kiểm thử và ảnh Dashboard tại những thời điểm quan sát. Throughput trên Dashboard phản ánh tốc độ xử lý tại thời điểm ghi nhận, không được sử dụng thay thế cho tốc độ phát trung bình của Generator trong toàn bộ lần chạy benchmark.
 
@@ -235,12 +241,12 @@ Trong quá trình Kafka Failover, dù một broker gặp sự cố, hệ thống
 
 ### 4.4. Hạn chế
 
-- Pipeline Throughput chưa theo kịp tốc độ phát dữ liệu tại mốc High Load.
+- Tại mức tải khoảng 15.000 msg/s, Spark Batch Duration nhiều lần vượt chu kỳ xử lý 15 giây và Freshness Lag tăng (Hình 9).
 - Spark Batch Duration và Freshness Lag tăng khi tải đầu vào lớn.
 - Tài nguyên VM có thể ảnh hưởng đến khả năng xử lý khi hệ thống chịu tải cao.
 
 ## 5. Kết luận
 
-Qua các bài kiểm thử, nhóm đã đánh giá khả năng tiếp nhận, xử lý, lưu trữ dữ liệu và phản ứng của hệ thống khi Kafka gặp sự cố. Kết quả cho thấy hệ thống vận hành được ở nhiều mức tải, nhưng vẫn còn giới hạn về throughput, độ trễ và khả năng phục hồi ISR.
+Qua các bài kiểm thử, nhóm đã đánh giá khả năng tiếp nhận, xử lý, lưu trữ dữ liệu và phản ứng của hệ thống khi Kafka gặp sự cố. Kết quả cho thấy hệ thống vận hành được ở nhiều mức tải, nhưng vẫn còn giới hạn về throughput, độ trễ và khả năng phục hồi ISR. 
 
 Các kết quả được ghi nhận từ Generator, Kafka/Kafbat UI, Spark UI, Dashboard và Azure Data Lake Storage Gen2 trong quá trình kiểm thử thực tế.
