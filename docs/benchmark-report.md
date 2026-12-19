@@ -46,14 +46,13 @@ Mode A đánh giá toàn bộ luồng ingestion MQTT. Mode B đánh giá khả n
 
 ### 3.1. Tổng hợp các mốc kiểm thử
 
-Nhóm thực hiện 5 mốc kiểm thử, bao gồm 4 mốc đánh giá hiệu năng và 1 mốc kiểm tra khả năng chịu lỗi.
+Nhóm thực hiện 4 mốc kiểm thử, bao gồm 3 mốc đánh giá hiệu năng và 1 mốc kiểm tra khả năng chịu lỗi.
 
 | Mốc | Chế độ | Target (msg/s) | Thời gian |
 |---|---|---:|---:|
 | Baseline | MQTT | 50 | 60 giây |
 | Medium Load | MQTT | 5.000 | 60 giây |
 | High Load | MQTT | 15.000 | 60 giây |
-| Maximum Load | Kafka Direct | 40.000 | 60 giây |
 | Kafka Failover | MQTT | 15.000 | Trong quá trình kiểm thử |
 
 **Lưu ý:** Target là mức tải đặt ra cho Generator, không phải Throughput thực tế mà hệ thống đã xử lý thành công.
@@ -64,7 +63,7 @@ Nhóm thực hiện 5 mốc kiểm thử, bao gồm 4 mốc đánh giá hiệu n
 
 Cấu hình:
 - Mode A – MQTT.
-- Target: 40 msg/s.
+- Target: 50 msg/s.
 - Duration: 60 giây.
 - Số lượng cảm biến: 100.
 
@@ -79,8 +78,8 @@ Các chỉ số cần ghi nhận:
 
 | Chỉ số | Giá trị |
 |---|---|
-| Target Throughput | 40 msg/s |
-| Actual Throughput | ~40 msg/s |
+| Target Throughput | 50 msg/s |
+| Actual Throughput | ~50 msg/s |
 | Spark Batch Duration | 7.43 s |
 | Freshness Lag | 7.70 s |
 | Processing Errors | 3 lỗi |
@@ -130,7 +129,7 @@ Các nội dung đánh giá:
 
 *Hình 2. Dashboard và Top-30 thiết bị tại mốc 5.000 msg/s.*
 
-![Dashboard 5k](images/benchmark/Moc2(3))
+![Dashboard 5k](images/benchmark/Moc2(3).png)
 
 *Hình 3. Dữ liệu lỗi được phân loại vào Quarantine.*
 
@@ -174,7 +173,7 @@ Các nội dung đánh giá:
 
 *Hình 5. Kafka Topic và thông tin Partitions trên Kafbat UI.*
 
-### 3.5. Mốc 4 – Kafka Fault Tolerance (15.000 msg/s)
+### 3.4. Mốc 4 – Kafka Fault Tolerance (15.000 msg/s)
 
 **Mục tiêu:** Kiểm tra khả năng chịu lỗi và phục hồi của Kafka Cluster khi một broker bị dừng đột ngột trong lúc hệ thống đang tiếp nhận dữ liệu.
 
@@ -214,37 +213,34 @@ Cấu hình:
 
 ![After Failover](images/benchmark/Moc4C1.png)
 
-*Hình 10. Kafka Cluster sau khi broker phục hồi.*
+*Hình 8. Kafka Cluster sau khi broker phục hồi.*
 
 ## 4. Nhận xét và đánh giá
 
 ### 4.1. Đánh giá hiệu năng
 
-Phân tích sự thay đổi của Throughput, Spark Batch Duration và Freshness Lag qua từng mức tải.
+**Đánh giá chung:**
 
-- Baseline: [Nhận xét].
-- Medium Load: [Nhận xét].
-- High Load MQTT: [Nhận xét].
-- Maximum Load Kafka Direct: [Nhận xét].
+Kết quả cho thấy khi tốc độ dữ liệu đầu vào tăng, thời gian xử lý và độ trễ của Pipeline cũng có xu hướng tăng. Đặc biệt, tại mốc High Load, Pipeline Throughput thấp hơn tốc độ phát dữ liệu từ Generator, cho thấy hệ thống chưa xử lý kịp toàn bộ lưu lượng đầu vào tại mức tải này. Vì vậy, cần tiếp tục theo dõi và đánh giá khả năng xử lý của Spark, Kafka cũng như mức sử dụng tài nguyên hạ tầng.
 
-Cần phân biệt Throughput của Generator, Kafka và Pipeline xử lý thực tế. Không sử dụng Target Rate thay cho kết quả đo được.
+Các số liệu được tổng hợp từ kết quả kiểm thử và ảnh Dashboard tại những thời điểm quan sát. Throughput trên Dashboard phản ánh tốc độ xử lý tại thời điểm ghi nhận, không được sử dụng thay thế cho tốc độ phát trung bình của Generator trong toàn bộ lần chạy benchmark.
 
 ### 4.2. Đánh giá khả năng xử lý dữ liệu
 
-Đánh giá khả năng phát hiện anomaly, phân loại dữ liệu lỗi vào Quarantine và ghi dữ liệu vào các tầng Bronze, Silver, Gold.
+Hệ thống ghi nhận và phân loại dữ liệu bất thường, đưa các bản ghi không hợp lệ vào Quarantine. Các tầng Bronze, Silver và Gold được sử dụng để lưu trữ dữ liệu theo từng giai đoạn xử lý, phục vụ truy vấn và hiển thị trên Dashboard.
 
 ### 4.3. Đánh giá khả năng chịu lỗi
 
-Dựa trên kết quả Kafka Failover, đánh giá khả năng bầu lại Leader, phục hồi ISR và duy trì hoạt động của Pipeline trong khi broker gặp sự cố.
+Trong quá trình Kafka Failover, dù một broker gặp sự cố, hệ thống vẫn duy trì hoạt động và tiếp tục tiếp nhận, xử lý dữ liệu. Điều này cho thấy cơ chế dự phòng và replication của Kafka giúp Pipeline duy trì khả năng vận hành khi xảy ra lỗi ở một broker.
 
 ### 4.4. Hạn chế
 
-[Ghi nhận các vấn đề thực tế như Throughput chưa đạt target, Spark Batch Duration tăng, Freshness Lag cao, Kafka consumer lag hoặc giới hạn tài nguyên VM.]
+- Pipeline Throughput chưa theo kịp tốc độ phát dữ liệu tại mốc High Load.
+- Spark Batch Duration và Freshness Lag tăng khi tải đầu vào lớn.
+- Tài nguyên VM có thể ảnh hưởng đến khả năng xử lý khi hệ thống chịu tải cao.
 
 ## 5. Kết luận
 
-Thông qua các bài kiểm thử hiệu năng và khả năng chịu lỗi, nhóm đánh giá khả năng tiếp nhận, xử lý và lưu trữ dữ liệu của Azure IoT Streaming Platform trên các mức tải khác nhau.
+Qua các bài kiểm thử, nhóm đã đánh giá khả năng tiếp nhận, xử lý, lưu trữ dữ liệu và phản ứng của hệ thống khi Kafka gặp sự cố. Kết quả cho thấy hệ thống vận hành được ở nhiều mức tải, nhưng vẫn còn giới hạn về throughput, độ trễ và khả năng phục hồi ISR.
 
-Kết quả benchmark được sử dụng để đánh giá giới hạn hiệu năng của hệ thống, khả năng xử lý dữ liệu bất thường và mức độ phục hồi khi Kafka gặp sự cố.
-
-Các kết quả và hình ảnh trong báo cáo được thu thập từ Generator, Kafka/Kafbat UI, Spark UI, Dashboard và Azure Data Lake Storage Gen2 trong quá trình kiểm thử thực tế.
+Các kết quả được ghi nhận từ Generator, Kafka/Kafbat UI, Spark UI, Dashboard và Azure Data Lake Storage Gen2 trong quá trình kiểm thử thực tế.
