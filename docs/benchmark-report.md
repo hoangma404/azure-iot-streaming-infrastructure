@@ -57,7 +57,7 @@ Nhóm thực hiện 4 mốc kiểm thử, bao gồm 3 mốc đánh giá hiệu n
 
 **Lưu ý:** Target là mức tải đặt ra cho Generator, không phải Throughput thực tế mà hệ thống đã xử lý thành công.
 
-**Phạm vi đợt kiểm thử:** Nhóm thực hiện 4 bài kiểm thử trong bảng trên (Mode A – MQTT, tối đa 15.000 msg/s). Các nội dung ngoài phạm vi được nêu tại mục 3.6.
+**Phạm vi đợt kiểm thử:** Nhóm thực hiện 4 bài kiểm thử trong bảng trên (Mode A – MQTT, tối đa 15.000 msg/s). 
 
 ### 3.2. Mốc 1 – Baseline (50 msg/s)
 

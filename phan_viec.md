@@ -35,7 +35,7 @@
 * Viết `scripts/cluster-power.ps1` (`start` / `deallocate` đồng bộ 8 VM trên 4 Sub) và cập nhật `scripts/update-my-ip.ps1`.
 
 **Ngày 3–4 — Hỗ trợ tích hợp, Theo dõi tài nguyên & Dự phòng (Ngày 5–7):**
-* Phối hợp kiểm tra mạng/CPU/RAM khi chạy tải 15k–40k msg/s, đảm bảo cả nhóm tắt cụm đúng cách mỗi tối.
+* Phối hợp kiểm tra mạng/CPU/RAM khi chạy tải đến 15k msg/s, đảm bảo cả nhóm tắt cụm đúng cách mỗi tối.
 * Viết `docs/multi-sub-networking.md` và cập nhật `.github/workflows/cd.yml` (trong Ngày 5–7 nếu còn thời gian).
 
 **Tiêu chí bàn giao:**
@@ -53,8 +53,8 @@
   * Dùng **MQTT v5 Shared Subscription** (`$share/iot-bridge/iot/sensors/data`).
   * Cấu hình `confluent_kafka.Producer`: `linger.ms=20`, `batch.size=131072`, `compression.type=lz4`, `acks=1`, `queue.buffering.max.messages=500000`.
 * Nâng cấp `services/generator/data_generator.py` chạy đa tiến trình (`multiprocessing` + `orjson`) với 2 chế độ:
-  * **Mode A (MQTT):** bắn 15,000–25,000 msg/s (1,000 sensors, 4% anomaly + ~0.5% bản ghi lỗi để test Quarantine).
-  * **Mode B (Kafka Direct):** bắn 30,000–50,000 msg/s thẳng vào Kafka.
+  * **Mode A (MQTT):** bắn tối đa 15,000 msg/s (1,000 sensors, 4% anomaly + ~0.5% bản ghi lỗi để test Quarantine).
+  * **Mode B (Kafka Direct):** Generator có hỗ trợ chế độ bắn thẳng vào Kafka, nhưng chế độ này **không nằm trong phạm vi benchmark** của nhóm.
 * Test thông luồng trên `docker-compose.local.yml`.
 
 **Ngày 2 — Deploy EMQX, 3 Bridge & Kafka 3 node KRaft trên K3s:**
@@ -92,12 +92,12 @@
 * Viết `services/spark-processor/maintenance.py` + K8s CronJob chạy `OPTIMIZE ... ZORDER BY (device_id)` và `VACUUM RETAIN 24 HOURS`.
 
 **Ngày 3–4 — Tối ưu hiệu năng, Test Failover Spark & Tài liệu Lakehouse:**
-* Tuning micro-batch giữ thời gian xử lý < 10s khi chạy 15k–40k msg/s cùng Hoàng.
-* Thực hiện test xóa 1 pod `spark-worker` khi đang chạy tải, chạy `OPTIMIZE` so sánh số file trước/sau, và viết `docs/lakehouse-medallion.md`.
+* Tuning micro-batch giữ thời gian xử lý batch trong chu kỳ xử lý (15s) khi chạy đến 15k msg/s cùng Hoàng.
+* Viết `docs/lakehouse-medallion.md` và kiểm chứng Delta Time Travel.
 
 **Tiêu chí bàn giao:**
-* Spark UI (`:8080`) hiển thị đủ 3 Workers chạy song song; batch < 10s ở tải cao.
-* Dữ liệu ghi đủ Bronze/Silver/Gold + Quarantine trên ADLS Gen2; kiểm chứng được Delta Time Travel và `OPTIMIZE`.
+* Spark UI (`:8080`) hiển thị đủ 3 Workers chạy song song; batch nằm trong chu kỳ xử lý 15s ở tải 15k msg/s.
+* Dữ liệu ghi đủ Bronze/Silver/Gold + Quarantine trên ADLS Gen2; kiểm chứng được Delta Time Travel.
 
 ---
 

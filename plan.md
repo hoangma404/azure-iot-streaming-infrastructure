@@ -7,7 +7,7 @@
 ## 1. Mục tiêu & Ràng buộc dự án
 
 ### 1.1 Mục tiêu kỹ thuật
-* **Nâng cấp throughput:** Từ ~50 msg/s (100 sensor × 0.5 Hz) lên **15,000–25,000 msg/s** end-to-end qua MQTT TLS và **30,000–50,000+ msg/s** ở chế độ stress-test Kafka → Spark.
+* **Nâng cấp throughput:** Từ ~50 msg/s (100 sensor × 0.5 Hz) lên **15,000 msg/s** end-to-end qua MQTT TLS (Mode A). Chế độ stress-test Kafka Direct được Generator hỗ trợ nhưng không nằm trong phạm vi benchmark.
 * **Mở rộng phân tán thực thụ:**
   * **Kafka Cluster:** 3 node KRaft (3 broker kiêm controller, quorum chịu lỗi 1 node, 12 partitions, `replication.factor = 3`).
   * **Spark Cluster:** 3 node phân tán (Spark Standalone trên Kubernetes: 1 Master + 3 Workers trên 3 VM riêng biệt, chạy **Spark Structured Streaming**).
@@ -65,7 +65,7 @@ azure-iot-streaming-infrastructure/
 │       ├── base/
 │       │   ├── namespace.yaml           # Namespace iot-streaming
 │       │   └── secrets-template.yaml    # Mẫu K8s Secret (ADLS OAuth/SAS, EMQX auth, GHCR)
-│       ├── emqx/                        # EMQX MQTT Broker (thay Mosquitto cho 15k-25k msg/s)
+│       ├── emqx/                        # EMQX MQTT Broker (thay Mosquitto cho tải đến 15k msg/s)
 │       ├── mqtt-bridge/                 # Deployment 3 replicas (MQTT v5 Shared Sub + LZ4)
 │       ├── kafka/                       # Strimzi Operator + KafkaNodePool 3 node KRaft + Topic + Kafbat UI
 │       ├── spark/                       # Spark Master + 3 Spark Workers + Driver + CronJob OPTIMIZE/VACUUM
@@ -82,7 +82,7 @@ azure-iot-streaming-infrastructure/
 ├── scripts/                             # Script vận hành & kiểm soát chi phí
 │   ├── check-student-subs.ps1           # Kiểm tra Tenant, Allowed Regions, Quota vCPU trên 4 Sub
 │   ├── cluster-power.ps1                # Bật/tắt (start/deallocate) đồng loạt 8 VM trên 4 Sub
-│   ├── run-benchmark.ps1                # Kịch bản benchmark bậc thang 50 -> 5k -> 15k -> 25k -> 40k msg/s
+│   ├── run-benchmark.ps1                # Kịch bản benchmark 50 -> 5k -> 15k msg/s
 │   └── update-my-ip.ps1                 # Cập nhật IP nhóm trên NSG của vm-edge
 │
 ├── docs/                                # Tài liệu kỹ thuật & báo cáo nghiệm thu
@@ -151,7 +151,7 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    GEN["Load Generator<br/>15k-40k msg/s"] -->|"MQTT / hoặc thẳng Kafka"| EMQX["EMQX Broker<br/>Đa luồng · Shared Sub"]
+    GEN["Load Generator<br/>đến 15k msg/s"] -->|"MQTT / hoặc thẳng Kafka"| EMQX["EMQX Broker<br/>Đa luồng · Shared Sub"]
     EMQX --> BRIDGE["MQTT Bridge (3 pods)<br/>Raw bytes · LZ4 · No per-msg log"]
     BRIDGE --> KAFKA[("Kafka 3-Node KRaft<br/>12 Partitions · RF=3 · LZ4")]
     KAFKA -->|"Direct Structured Streaming<br/>3 Spark Executors song song"| BATCH["Spark foreachBatch (10s)<br/>maxOffsetsPerTrigger=300k"]
@@ -167,8 +167,8 @@ flowchart LR
 ### Thiết kế chi tiết từng tầng
 1. **Load Generator (`services/generator/`):**
    * Chạy trên `vm-loadgen` trong Azure VNet, hỗ trợ 2 chế độ:
-     * *Mode A (MQTT Full E2E):* `multiprocessing` + `orjson` + `paho-mqtt` (`max_inflight_messages_set(0)`) hoặc `emqtt-bench` bắn **15,000–25,000 msg/s** (1,000 sensors × 15–25 Hz, giữ 4% bản ghi bất thường + chèn tỷ lệ nhỏ bản ghi lỗi để test Quarantine).
-     * *Mode B (Direct Kafka Stress-Test):* `confluent-kafka` đa tiến trình bắn **30,000–50,000 msg/s** thẳng vào Kafka.
+     * *Mode A (MQTT Full E2E):* `multiprocessing` + `orjson` + `paho-mqtt` (`max_inflight_messages_set(0)`) hoặc `emqtt-bench` bắn tối đa **15,000 msg/s** (1,000 sensors × 15 Hz, giữ 4% bản ghi bất thường + chèn tỷ lệ nhỏ bản ghi lỗi để test Quarantine).
+     * *Mode B (Direct Kafka Stress-Test):* Generator có hỗ trợ nhưng **không nằm trong phạm vi benchmark** của nhóm.
 2. **EMQX & MQTT-Kafka Bridge (`services/mqtt-bridge/`):**
    * Thay Mosquitto bằng **EMQX 5.8** (1 pod trên `vm-edge`, 1 vCPU / 1.5 GiB RAM, tắt persistence).
    * Bridge scale **3 replicas** subscribe `$share/iot-bridge/iot/sensors/data`, bỏ `print()` từng message (in summary 5s/lần), bỏ `json.loads`/`json.dumps` thừa, cấu hình Producer `linger.ms=20`, `batch.size=131072`, `compression.type=lz4`, `acks=1`, `queue.buffering.max.messages=500000`.
@@ -227,6 +227,6 @@ flowchart LR
 |---|---|---|---|
 | **Ngày 1** | Chốt hạ tầng, dựng VM & code lõi local | • **Sáng (1–2h):** Chạy `check-student-subs.ps1` trên 4 Sub chốt Region (`malaysiawest` / `eastasia`), chốt Schema 3 bảng Gold.<br>• **Chiều–Tối:** Dựng Terraform 4 Sub + ADLS Gen2 + nối mạng liên Sub; đồng thời dựng `docker-compose.local.yml` và viết xong code Bridge tối ưu, Generator đa tiến trình, Spark Medallion, Dashboard `delta-rs`. | 8 VM đã chạy & thông mạng; ADLS Gen2 sẵn sàng; code các service chạy được trên local |
 | **Ngày 2** | Dựng K3s 7 node & Deploy toàn bộ Stack | • **Sáng:** Cài K3s Server (`vm-edge`), join 6 Agent (Labels/Taints/Disk 64 GB), tạo K8s Secret ADLS Gen2, xong `cluster-power.ps1`.<br>• **Chiều–Tối:** Build/push 4 Docker images lên GHCR; deploy EMQX + 3 Bridge + Strimzi Kafka 3 node + Kafbat UI + Spark Master/3 Workers/Driver + Dashboard lên K3s. | `kubectl get nodes` đủ 7 node `Ready`; toàn bộ pod chạy `Running` trên cụm Azure |
-| **Ngày 3** | Tích hợp E2E & Tối ưu tải 15k–40k msg/s | • **Sáng:** Chạy thông suốt luồng `Generator (vm-loadgen) -> EMQX -> 3 Bridge -> 3 Kafka -> 3 Spark -> ADLS Gen2 Delta -> Dashboard`.<br>• **Chiều–Tối:** Tuning hiệu năng (`shuffle.partitions=12`, `linger.ms`, `maxOffsetsPerTrigger`, RAM worker), chạy thử bậc thang 5k → 15k → 25k → 40k msg/s và xử lý mọi lỗi OOM/lag. | Pipeline xử lý ổn định ≥ 15k–25k msg/s (MQTT) và ≥ 30k–40k msg/s (Kafka Direct); batch Spark < 10s; dữ liệu đủ 3 tầng Bronze/Silver/Gold + Quarantine |
+| **Ngày 3** | Tích hợp E2E & Tối ưu tải đến 15k msg/s | • **Sáng:** Chạy thông suốt luồng `Generator (vm-loadgen) -> EMQX -> 3 Bridge -> 3 Kafka -> 3 Spark -> ADLS Gen2 Delta -> Dashboard`.<br>• **Chiều–Tối:** Tuning hiệu năng (`shuffle.partitions=12`, `linger.ms`, `maxOffsetsPerTrigger`, RAM worker), chạy thử các mốc 5k → 15k msg/s và xử lý mọi lỗi OOM/lag. | Pipeline tiếp nhận và xử lý được mức tải 15k msg/s (MQTT), batch Spark nằm trong chu kỳ xử lý 15s; dữ liệu đủ 3 tầng Bronze/Silver/Gold + Quarantine |
 | **Ngày 4** | Benchmark chính thức, Test Failover & Chốt báo cáo | • **Sáng:** Chạy benchmark ghi số liệu chuẩn; test tắt nóng 1 node Kafka (`vm-kafka-2`); kiểm chứng Delta Time Travel trên Dashboard.<br>• **Chiều:** Hoàn thiện `docs/benchmark-report.md`, cập nhật `README.md`, chụp đủ bằng chứng và chạy `cluster-power.ps1 -Action stop`. | Có đầy đủ bảng số liệu, ảnh chụp (Dashboard, Spark UI, Kafbat UI, ADLS Gen2) và tài liệu sẵn sàng nộp |
 | **Ngày 5–7** *(Dự phòng)* | Xử lý phát sinh & Hoàn thiện phụ trợ | • Dự phòng xử lý lỗi mạng/hiệu năng nếu Ngày 3–4 kéo dài.<br>• Cập nhật `.github/workflows/cd.yml` (nếu cần), dọn dẹp repo và diễn tập demo bảo vệ. | Hệ thống sẵn sàng bật lại nhanh trong 5 phút bằng `cluster-power.ps1` cho buổi bảo vệ |
