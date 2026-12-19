@@ -1,4 +1,4 @@
-# Kế Hoạch Nâng Cấp Hệ Thống: IoT Streaming Lakehouse (15k–40k+ msg/s)
+# Kế Hoạch Nâng Cấp Hệ Thống: IoT Streaming Lakehouse 
 
 > **Phạm vi tài liệu:** Bản kế hoạch thiết kế kiến trúc mục tiêu, tái cấu trúc thư mục, tối ưu chi phí **0 đồng tiền túi** trên **4 tài khoản Azure for Students** (tổng 400 USD credit miễn phí) và lộ trình triển khai chi tiết.
 
