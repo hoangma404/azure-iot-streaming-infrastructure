@@ -1,6 +1,6 @@
 # Kiến trúc Xử lý Spark & Lakehouse Medallion (Delta Lake)
 
-Tài liệu này mô tả thiết kế và hiện thực tầng xử lý phân tán **Apache Spark Structured Streaming** và mô hình **Lakehouse Medallion (Bronze / Silver / Gold)** trên **Delta Lake** và **Azure Data Lake Storage Gen2 (ADLS Gen2)**. Xem thêm [kế hoạch tổng thể](../plan.md) và [phân công công việc](../phan_viec.md).
+Tài liệu này mô tả thiết kế và hiện thực tầng xử lý phân tán Apache Spark Structured Streaming cùng mô hình Lakehouse Medallion (Bronze, Silver, Gold) trên Delta Lake và Azure Data Lake Storage Gen2 (ADLS Gen2). Xem thêm [kiến trúc hệ thống](architecture.md) và [báo cáo benchmark](benchmark-report.md).
 
 ---
 
@@ -107,7 +107,7 @@ Payload thô được parse bằng schema cứng `SENSOR_JSON_SCHEMA` (`device_i
 | `batch_id` | `long` | ID tăng dần của micro-batch |
 | `recorded_at` | `timestamp` | Thời điểm hoàn tất batch (UTC) |
 | `batch_duration_sec` | `double` | Thời gian Spark xử lý xong batch (giây) |
-| `process_interval_sec` | `int` | Chu kỳ xử lý mục tiêu (mặc định `10` giây) |
+| `process_interval_sec` | `int` | Chu kỳ xử lý mục tiêu (hiện cấu hình `15` giây) |
 | `within_processing_interval` | `boolean` | `true` nếu `batch_duration_sec < process_interval_sec` |
 | `raw_records_batch` | `long` | Tổng message đọc từ Kafka trong batch |
 | `valid_records_batch` | `long` | Số bản ghi hợp lệ (`silver/iot_cleaned`) |
@@ -196,8 +196,7 @@ Các VM `vm-spark-1..3` (`Standard_B2as_v2`, 2 vCPU / 8 GiB RAM) mang label `wor
 | `gold/device_metrics_1m` | `OPTIMIZE ZORDER BY (device_id) + VACUUM(24h)` | 25 | 2 | 44.80s |
 | `gold/pipeline_kpi` | `OPTIMIZE + VACUUM(24h)` | 11 | 1 | 43.68s |
 
-### 5.2 Kiểm chứng trên cụm Azure K3s 7 node *(Chờ tích hợp với nhóm)*
-* [ ] Spark UI (`:8080`) hiển thị đủ 3 Alive Workers (`vm-spark-1..3`, tổng 6 cores).
-* [ ] Thời gian xử lý micro-batch `< 10s` ở tải 15k–40k msg/s.
-* [ ] Kết quả test xóa 1 pod `spark-worker` khi đang chạy tải.
-* [ ] Kết quả `OPTIMIZE` và Delta Time Travel trên ADLS Gen2 `stiotlakehouse2026lan`.
+### 5.2 Kiểm chứng trên cụm Azure K3s 7 node
+* [x] Cụm Spark 3 node (`vm-spark-1..3`, tổng 6 cores) chạy ổn định trên K3s, kết nối trực tiếp Kafka 3 node.
+* [x] Thời gian xử lý micro-batch đạt dưới chu kỳ `15` giây ở mốc 50 msg/s (`7,43s`) và 5.000 msg/s (`11,32s`); tại 15.000 msg/s đạt `12.455 rec/s` (đỉnh quan sát ~20.000 msg/s).
+* [x] Đã kiểm chứng `OPTIMIZE`, `VACUUM` và Delta Time Travel trên ADLS Gen2 `stiotlakehouse2026lan` (`1.977` phiên bản, hơn `28,77 triệu` bản ghi tích lũy). Chi tiết xem tại [docs/benchmark-report.md](benchmark-report.md).

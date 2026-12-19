@@ -276,8 +276,6 @@ Storage Account Key; không commit giá trị thật của các Secret này.
 azure-iot-streaming-infrastructure/
 |
 +-- README.md
-+-- plan.md
-+-- phan_viec.md
 +-- .env.example
 +-- .gitignore
 +-- .gitattributes
@@ -845,7 +843,7 @@ Các nguyên tắc giữ chi phí trong ngân sách Azure for Students:
 -   Lifecycle Policy của ADLS Gen2 tự xóa dữ liệu cũ sau 7 ngày.
 -   Chỉ bật `vm-loadgen` khi chạy benchmark.
 
-Bản dự toán trong `plan.md` ước tính khoảng 41 USD cho 35 giờ bật cụm
+Ước tính chi phí khoảng 41 USD cho 35 giờ bật cụm
 trong một tuần (khoảng 359/400 USD credit còn lại); đây là số ước tính,
 không phải chi phí thực tế. Luôn kiểm tra thông tin chi phí và mức sử
 dụng thực tế trên Azure.
@@ -926,14 +924,12 @@ cần được cung cấp an toàn ngoài repository.
 
 Tài liệu chi tiết:
 
+- [Kiến trúc hệ thống](docs/architecture.md)
+- [Triển khai Kubernetes (K3s)](docs/kubernetes-deployment.md)
 - [Kiến trúc Spark và Lakehouse Medallion](docs/lakehouse-medallion.md)
 - [Hạ tầng 4 Subscription, mạng và cụm K3s](docs/multi-sub-networking.md)
 - [Báo cáo Benchmark](docs/benchmark-report.md)
-- [Kế hoạch dự án](plan.md) và [Phân công công việc](phan_viec.md)
-- Tài liệu của kiến trúc v1 (legacy):
-  [Kiến trúc](docs/architecture.md),
-  [Triển khai Kubernetes](docs/kubernetes-deployment.md),
-  [CI/CD](docs/ci-cd.md),
-  [Vận hành và khắc phục sự cố](docs/operations.md)
+- [CI/CD](docs/ci-cd.md)
+- [Vận hành và khắc phục sự cố](docs/operations.md)
 
 

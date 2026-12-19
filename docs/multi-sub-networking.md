@@ -11,9 +11,9 @@ az login
 .\scripts\check-student-subs.ps1
 ```
 
-Script in ra `SubscriptionId`, `TenantId`, danh sách region được phép theo Azure Policy và trạng thái của `Standard_D2as_v5`, `Standard_B2as_v2` tại `malaysiawest`, `indonesiacentral`, `eastasia`.
+Script in ra `SubscriptionId`, `TenantId`, danh sách region được phép theo Azure Policy và trạng thái của `Standard_D2as_v5`, `Standard_B2as_v2` tại các region ứng viên.
 
-Cả 4 tài khoản phải triển khai trên cùng một region. Chọn `malaysiawest` nếu cả 4 tài khoản đều có sẵn SKU `Standard_D2as_v5` hoặc `Standard_B2as_v2`; nếu có tài khoản báo `RESTRICTED` hoặc `NOT_FOUND`, chuyển cả 4 tài khoản sang `eastasia`.
+Cả 4 tài khoản phải triển khai trên cùng một region. Hệ thống hiện chốt cứng region `eastasia` và SKU `Standard_B2as_v2` (2 vCPU, 8 GiB RAM) cho toàn bộ 8 máy ảo, đồng thời bật Auto-Shutdown lúc 23:00 (`SE Asia Standard Time`).
 
 ## 2. Quy hoạch IP và tài nguyên
 
