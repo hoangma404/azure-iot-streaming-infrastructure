@@ -63,4 +63,9 @@ README.backup.md
 scripts/cluster-nodes.json
 deployments/k3s/wireguard-fallback/wg0*.conf
 deployments/k3s/wireguard-fallback/*.key
+
+# Local report & planning docs (kept locally only)
+Report/
+plan.md
+phan_viec.md
 benchmark-results/
